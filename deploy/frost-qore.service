@@ -1,0 +1,17 @@
+[Unit]
+Description=Frost-Qore QOIN release candidate verification on Cloudzy
+After=network.target
+
+[Service]
+DynamicUser=yes
+User=frost-qore
+StateDirectory=frost-qore
+ExecStart=/opt/frost-qore/qoin-node /var/lib/frost-qore 35533 QOIN-RC
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET
+UMask=0077
+Restart=on-failure

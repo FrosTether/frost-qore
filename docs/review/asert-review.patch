@@ -1,0 +1,65 @@
+From 299597400623457a04f7d5d9203e414be47f1600 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Thu, 17 Dec 2026 06:47:30 -0500
+Subject: [PATCH] PROPOSAL ONLY: compare most significant limb first and clamp
+ before narrowing ASERT shifts
+
+---
+ crates/qoin-primitives/src/asert.rs | 24 ++++++++++++++++++------
+ 1 file changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/crates/qoin-primitives/src/asert.rs b/crates/qoin-primitives/src/asert.rs
+index 0c615cf..02ef3ed 100644
+--- a/crates/qoin-primitives/src/asert.rs
++++ b/crates/qoin-primitives/src/asert.rs
+@@ -2,9 +2,19 @@
+ pub const TARGET_BLOCK_SPACING: i64 = 300;
+ pub const ASERT_HALF_LIFE: i64 = 172_800;
+ 
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub struct U256(pub [u64; 4]);
+ 
++impl Ord for U256 {
++    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
++        self.0.iter().rev().cmp(other.0.iter().rev())
++    }
++}
++impl PartialOrd for U256 {
++    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
++        Some(self.cmp(other))
++    }
++}
+ impl U256 {
+     pub const ZERO: Self = Self([0, 0, 0, 0]);
+     pub const ONE: Self = Self([1, 0, 0, 0]);
+@@ -63,19 +73,21 @@ pub fn next_asert_target(
+     let net_shift: i64 = shifts - 16;
+ 
+     let result = if net_shift >= 0 {
+-        let s = net_shift as u32;
+-        if s >= 256 {
++        if net_shift >= 256 {
+             return max_target;
+         }
+-        match shl_320_to_256(prod, s) {
++        match shl_320_to_256(prod, net_shift as u32) {
+             Some(val) => val,
+             None => return max_target,
+         }
+     } else {
+-        let s = (-net_shift) as u32;
+-        if s >= 320 {
++        if net_shift <= -320 {
+             return U256::ONE;
+         }
++        let s = (-net_shift) as u32;
++        if s < 64 && (prod[4] >> s) != 0 {
++            return max_target;
++        }
+         shr_320_to_256(prod, s)
+     };
+ 
+-- 
+2.56.1
+

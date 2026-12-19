@@ -1,0 +1,92 @@
+name: QOIN Linux build and tests
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qoin-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libx11-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libvulkan1 libasound2-dev python3-numpy
+          rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
+          rustup override set 1.88.0
+          rustc --version
+      - name: Rust workspace and desktop tests
+        run: cargo test --locked --release --workspace --features frostweaver/desktop -- --test-threads=1
+      - name: Compile release binaries
+        run: cargo build --locked --release --workspace --features frostweaver/desktop
+      - name: Independent Python waveform verification
+        run: |
+          /usr/bin/python3 scripts/test-frostnote.py
+          target/release/qoin-node --om-qlc > "$RUNNER_TEMP/OM.QLC"
+          target/release/qoin-node --verify-om "$RUNNER_TEMP/OM.QLC"
+          /usr/bin/python3 scripts/frostwavs.py "$RUNNER_TEMP/OM.QLC"
+          set -o pipefail
+          target/release/qoin-node --render-om | target/release/qoin-node --verify-om-wav /dev/stdin
+      - name: Package local development suite
+        run: |
+          mkdir -p dist/qoin/bin
+          for exe in qoin-node frostweaver icelynx qoinlocker qoin-tape-b qoin-identity qoin-desktop; do
+            cp "target/release/$exe" dist/qoin/bin/
+          done
+          cp -a start.sh scripts docs README.md LICENSE-* dist/qoin/
+          (cd dist/qoin && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
+          tar -C dist -czf dist/qoin-linux-x86_64-testnet.tar.gz qoin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qoin-linux-x86_64-testnet
+          path: dist/qoin-linux-x86_64-testnet.tar.gz
+          if-no-files-found: error
+  wallet-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test Frost-qore for Android and host
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --target aarch64-linux-android
+          rustup override set 1.88.0
+          cargo test --locked --release -p qoin-wallet --lib --features mobile
+          mkdir -p dist/mobile/{arm64-v8a,linux}
+          cargo rustc --locked --release -p qoin-wallet --lib --features mobile --crate-type cdylib
+          cp target/release/libqoin_wallet.so dist/mobile/linux/
+          ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [[ ! -d "$ndk/toolchains" ]]; then ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1); fi
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libqoin_wallet.so"
+          cargo rustc --locked --release -p qoin-wallet --lib --features mobile --target aarch64-linux-android --crate-type cdylib
+          cp target/aarch64-linux-android/release/libqoin_wallet.so dist/mobile/arm64-v8a/
+          for f in dist/mobile/*/*.so; do nm -D "$f" | grep ' T frost_qore_wallet$'; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frost-qore-wallet
+          path: dist/mobile/
+          if-no-files-found: error
+      - name: Host Java to Rust recovery tests
+        run: CORE_DIR="$PWD/dist/mobile" bash android/tests/host.sh
+      - name: Qoin.me creation and QNA recovery on Android
+        timeout-minutes: 12
+        run: |
+          export CORE_DIR="$PWD/dist/mobile"
+          ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [[ ! -d "$ndk/toolchains" ]]; then ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1); fi
+          export NDK="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK/x86_64-linux-android33-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libqoin_wallet.so"
+          rustup target add x86_64-linux-android
+          cargo rustc --locked --release -p qoin-wallet --lib --features mobile --target x86_64-linux-android --crate-type cdylib
+          mkdir -p dist/mobile/x86_64
+          cp target/x86_64-linux-android/release/libqoin_wallet.so dist/mobile/x86_64/
+          bash android/tests/emulator.sh

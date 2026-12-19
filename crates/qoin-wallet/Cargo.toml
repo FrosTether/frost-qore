@@ -1,0 +1,24 @@
+[package]
+name = "qoin-wallet"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+
+[dependencies]
+hex.workspace = true
+qoin-crypto = {path="../../crates/qoin-crypto"}
+qoin-primitives = {path="../../crates/qoin-primitives"}
+zeroize = "=1.8.1"
+rand_core = {version="0.6",features=["getrandom"]}
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+base64ct = "=1.6.0"
+rpassword = "=7.3.1"
+zeroize_derive = "=1.4.2"
+
+[features]
+mobile = []
+
+[lib]
+crate-type = ["rlib", "staticlib"]

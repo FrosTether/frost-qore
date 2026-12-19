@@ -1,0 +1,12 @@
+[package]
+name = "icelynx"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+
+[dependencies]
+hex.workspace = true
+qoin-consensus = {path="../../crates/qoin-consensus"}
+qoin-primitives = {path="../../crates/qoin-primitives"}
+qoin-p2p = {path="../../crates/qoin-p2p"}

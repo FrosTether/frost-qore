@@ -1,0 +1,1121 @@
+//! QDEV and private QTST. One optional spend per block. All amounts are atoms.
+pub mod rewards;
+mod shared;
+pub use shared::Share;
+use qoin_crypto::{check, lock, public, sign, Secret, ML};
+pub use qoin_pow::Worker as Verifier;
+use qoin_pow::{decode, encode, Worker, BITS, FLOOR, START};
+pub use qoin_primitives::mainnet_id;
+pub use qoin_primitives::om::network as om_id;
+fn monetary_network(net: Hash) -> bool {
+    net == mainnet_id() || net == om_id()
+}
+pub fn phased(net: Hash) -> bool {
+    net == qtst() || monetary_network(net)
+}
+pub use qoin_pow::{qtst, work};
+use qoin_primitives::asert::{next_asert_target, U256};
+use qoin_primitives::{hash, header::*, monetary::*, Hash};
+use std::collections::BTreeMap;
+pub type R<T> = Result<T, &'static str>;
+pub const EMPTY: Hash = [0; 32];
+pub fn parse_hash(s: &str) -> R<Hash> {
+    hex::decode(s)
+        .map_err(|_| "hex")?
+        .try_into()
+        .map_err(|_| "32-byte hash required")
+}
+fn take<const N: usize>(b: &mut &[u8]) -> R<[u8; N]> {
+    let part = b.get(..N).ok_or("truncated")?;
+    *b = &b[N..];
+    Ok(part.try_into().unwrap())
+}
+#[derive(Clone, Debug)]
+pub struct Payment {
+    pub anchor: Option<Hash>,
+    pub input: Hash,
+    pub recipient: Hash,
+    pub amount: u64,
+    pub fee: u64,
+    pub key: Vec<u8>,
+    pub sig: Vec<u8>,
+}
+
+pub fn name_code(name: &str) -> R<Hash> {
+    let label = name.strip_suffix(".qoin.me").ok_or("use name.qoin.me")?;
+    if !(1..=32).contains(&label.len())
+        || label.starts_with('-')
+        || label.ends_with('-')
+        || label.starts_with("xn--")
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("Use 1-32 lowercase ASCII letters, digits or internal hyphens");
+    }
+    let mut code = EMPTY;
+    code[..label.len()].copy_from_slice(label.as_bytes());
+    Ok(code)
+}
+impl Payment {
+    pub fn register(anchor: Hash, sk: &Secret, name: &str) -> R<Self> {
+        Self::window(anchor, sk, EMPTY, name_code(name)?, 0, 0)
+    }
+    pub fn register_network(net: &Hash, anchor: Hash, sk: &Secret, name: &str) -> R<Self> {
+        if *net == EMPTY || anchor == EMPTY {
+            return Err("empty network or anchor");
+        }
+        Self::signed(net, sk, EMPTY, name_code(name)?, 0, 0, Some(anchor))
+    }
+    pub fn registration(&self) -> R<Option<(String, Hash)>> {
+        if self.input != EMPTY || self.anchor.is_none() {
+            return Ok(None);
+        }
+        let label = std::str::from_utf8(&self.recipient)
+            .map_err(|_| "bad handle")?
+            .trim_end_matches('\0');
+        let name = format!("{label}.qoin.me");
+        if name_code(&name)? != self.recipient || self.amount != 0 || self.fee != 0 {
+            return Err("invalid registration");
+        }
+        Ok(Some((name, lock(ML, &self.key)?)))
+    }
+
+    pub fn issue(
+        net: &Hash,
+        sk: &Secret,
+        input: Hash,
+        recipient: Hash,
+        amount: u64,
+        fee: u64,
+    ) -> R<Self> {
+        if phased(*net) {
+            return Err("network needs a block anchor");
+        }
+        Self::signed(net, sk, input, recipient, amount, fee, None)
+    }
+    pub fn window(
+        anchor: Hash,
+        sk: &Secret,
+        input: Hash,
+        recipient: Hash,
+        amount: u64,
+        fee: u64,
+    ) -> R<Self> {
+        if anchor == EMPTY {
+            return Err("empty anchor");
+        }
+        Self::signed(&qtst(), sk, input, recipient, amount, fee, Some(anchor))
+    }
+    pub fn spend_mainnet(
+        anchor: Hash,
+        sk: &Secret,
+        input: Hash,
+        to: Hash,
+        amount: u64,
+        fee: u64,
+    ) -> R<Self> {
+        if anchor == EMPTY || input == EMPTY || to == EMPTY || amount == 0 {
+            return Err("invalid spend");
+        }
+        Self::signed(&mainnet_id(), sk, input, to, amount, fee, Some(anchor))
+    }
+    pub fn verify_spend_signature(&self, net: &Hash, owner: Hash) -> R<()> {
+        if self.input == EMPTY
+            || self.anchor.is_none()
+            || self.recipient == EMPTY
+            || self.amount == 0
+            || lock(ML, &self.key)? != owner
+        {
+            return Err("invalid spend or owner");
+        }
+        check(ML, &self.key, &self.message(net), &self.sig)
+    }
+    fn signed(
+        net: &Hash,
+        sk: &Secret,
+        input: Hash,
+        recipient: Hash,
+        amount: u64,
+        fee: u64,
+        anchor: Option<Hash>,
+    ) -> R<Self> {
+        let mut p = Self {
+            anchor,
+            input,
+            recipient,
+            amount,
+            fee,
+            key: public(ML, sk)?,
+            sig: vec![],
+        };
+        p.sig = sign(ML, sk, &p.message(net))?;
+        Ok(p)
+    }
+    fn message(&self, net: &Hash) -> Hash {
+        hash(&[
+            if self.anchor.is_some() && self.input == EMPTY {
+                b"QTST_NAME_V1"
+            } else if self.anchor.is_some() {
+                b"QTST_TX_V1"
+            } else {
+                b"QDEV_TX_V2"
+            },
+            self.anchor.as_ref().map_or(&[][..], |a| a.as_slice()),
+            net,
+            &ML.to_be_bytes(),
+            &self.input,
+            &self.recipient,
+            &self.amount.to_le_bytes(),
+            &self.fee.to_le_bytes(),
+            &self.key,
+        ])
+    }
+    pub fn bytes(&self) -> Vec<u8> {
+        [
+            &ML.to_be_bytes()[..],
+            self.anchor.as_ref().map_or(&[][..], |a| a.as_slice()),
+            &self.input,
+            &self.recipient,
+            &self.amount.to_le_bytes(),
+            &self.fee.to_le_bytes(),
+            &self.key,
+            &self.sig,
+        ]
+        .concat()
+    }
+    pub fn parse(mut b: &[u8]) -> R<Self> {
+        if !matches!(b.len(), 5343 | 5375) || take::<2>(&mut b)? != ML.to_be_bytes() {
+            return Err("payment size or suite");
+        }
+        Ok(Self {
+            anchor: if b.len() == 5373 {
+                Some(take(&mut b)?)
+            } else {
+                None
+            },
+            input: take(&mut b)?,
+            recipient: take(&mut b)?,
+            amount: u64::from_le_bytes(take(&mut b)?),
+            fee: u64::from_le_bytes(take(&mut b)?),
+            key: take::<1952>(&mut b)?.to_vec(),
+            sig: b.to_vec(),
+        })
+    }
+    pub fn id(&self, net: &Hash) -> Hash {
+        hash(&[b"QDEV_TXID", net, &self.bytes()])
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub salt: Hash,
+    pub h: TapeAHeader,
+    pub miner: Hash,
+    pub payout: u64,
+    shares: Vec<Share>,
+    pub tx: Option<Payment>,
+}
+impl Block {
+    pub fn bytes(&self) -> Vec<u8> {
+        [
+            &self.h.to_bytes()[..],
+            &self.miner,
+            &self.payout.to_le_bytes(),
+            if matches!(self.h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC) {
+                &self.salt[..]
+            } else {
+                &[]
+            },
+            &self.share_bytes(),
+            &self.tx.as_ref().map_or(vec![], Payment::bytes),
+        ]
+        .concat()
+    }
+    pub fn parse(mut b: &[u8]) -> R<Self> {
+        let raw = take::<104>(&mut b)?;
+        let h = TapeAHeader::parse(
+            &raw,
+            if raw[..4] == OM_MAGIC {
+                OM_MAGIC
+            } else if raw[..4] == MAINNET_MAGIC {
+                MAINNET_MAGIC
+            } else if raw[..4] == TESTNET_MAGIC {
+                TESTNET_MAGIC
+            } else {
+                DEV_MAGIC
+            },
+        )
+        .ok_or("bad header")?;
+        let miner = take(&mut b)?;
+        let payout = u64::from_le_bytes(take(&mut b)?);
+        let salt = if matches!(h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC) {
+            take(&mut b)?
+        } else {
+            EMPTY
+        };
+        let shares = if h.magic == OM_MAGIC { shared::parse(&mut b)? } else { vec![] };
+        let tx = if b.is_empty() {
+            None
+        } else {
+            Some(Payment::parse(b)?)
+        };
+        Ok(Self {
+            h,
+            shares,
+            salt,
+            miner,
+            payout,
+            tx,
+        })
+    }
+    pub fn coinbase(&self, net: &Hash) -> Hash {
+        hash(&[
+            b"QDEV_CB",
+            net,
+            &self.h.height.to_le_bytes(),
+            &self.h.prev_block_id,
+            &self.miner,
+            &self.payout.to_le_bytes(),
+        ])
+    }
+    pub fn wave_network(&self) -> Hash {
+        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
+            if self.h.magic == OM_MAGIC { om_id() } else { mainnet_id() }
+        } else {
+            qtst()
+        }
+    }
+    fn wave_domain(&self) -> &'static [u8] {
+        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
+            b"QOIN_PART_A_V4"
+        } else {
+            b"QTST_PART_A_V4"
+        }
+    }
+    pub fn wave_seed(&self) -> Hash {
+        if self.h.magic == DEV_MAGIC {
+            return self.h.block_id();
+        }
+        hash(&[
+            if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
+                b"QOIN_WAVE_V4"
+            } else {
+                b"QTST_WAVE_V4"
+            },
+            &self.wave_network(),
+            &self.h.prev_block_id,
+            &self.h.height.to_le_bytes(),
+            &self.h.timestamp.to_le_bytes(),
+            &self.h.compact_target_u64.to_le_bytes(),
+            &self.base_root(&self.wave_network()),
+        ])
+    }
+    pub fn seal(&mut self, salt: Hash, digest: Hash) {
+        self.salt = salt;
+        self.h.tx_merkle_root = hash(&[self.wave_domain(), &self.wave_seed(), &digest, &salt]);
+    }
+    fn root(&self, net: &Hash) -> Hash {
+        if self.salt == EMPTY {
+            return self.base_root(net);
+        }
+        let seed = self.wave_seed();
+        hash(&[
+            self.wave_domain(),
+            &seed,
+            &qoin_primitives::tape_b::WaveHalf::full(seed, false),
+            &self.salt,
+        ])
+    }
+    fn base_root(&self, net: &Hash) -> Hash {
+        let mut cb = self.coinbase(net);
+        if self.h.magic == OM_MAGIC {
+            cb = hash(&[b"QOIN/SHARED/1", &cb, &self.share_bytes()]);
+        }
+        match &self.tx {
+            Some(t) => hash(&[b"QDEV_MERKLE", &cb, &t.id(net)]),
+            None => cb,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coin {
+    pub owner: Hash,
+    pub value: u64,
+    pub unlock: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    pub net: Hash,
+    pub next: u64,
+    pub parent: Hash,
+    pub issued: u64,
+    pub coins: BTreeMap<Hash, Coin>,
+    pub timestamp: u64,
+    pub chainwork: u64,
+    pub names: BTreeMap<String, Hash>,
+    recent: [Hash; 3],
+    first_time: u64,
+    window: rewards::Window,
+}
+impl State {
+    pub fn new(net: Hash) -> Self {
+        Self {
+            net,
+            next: 0,
+            parent: net,
+            issued: 0,
+            coins: BTreeMap::new(),
+            timestamp: if net == qtst() { 1797465600 } else { 0 },
+            chainwork: 0,
+            names: BTreeMap::new(),
+            recent: [net, EMPTY, EMPTY],
+            first_time: 0,
+            window: rewards::Window::default(),
+        }
+    }
+    fn magic(&self) -> [u8; 4] {
+        if self.net == om_id() {
+            OM_MAGIC
+        } else if self.net == mainnet_id() {
+            MAINNET_MAGIC
+        } else if self.net == qtst() {
+            TESTNET_MAGIC
+        } else {
+            DEV_MAGIC
+        }
+    }
+    pub fn bits(&self) -> R<u64> {
+        if !phased(self.net) {
+            return Ok(BITS);
+        }
+        if self.next < 2 {
+            return Ok(START);
+        }
+        // Parent is self.next-1 intervals after the height-zero anchor.
+        let elapsed = i64::try_from(
+            self.timestamp
+                .checked_sub(self.first_time)
+                .ok_or("anchor time")?,
+        )
+        .map_err(|_| "time overflow")?;
+        let height = i64::try_from(self.next - 2).map_err(|_| "height overflow")?;
+        let target = next_asert_target(
+            U256::from_be_bytes(decode(START).unwrap()),
+            elapsed,
+            height,
+            U256::from_be_bytes(decode(BITS).unwrap()),
+        );
+        Ok(encode(
+            target
+                .max(U256::from_be_bytes(decode(FLOOR).unwrap()))
+                .to_be_bytes(),
+        ))
+    }
+    fn window_ok(&self, t: &Payment) -> R<()> {
+        if t.input == EMPTY && t.anchor.is_some() {
+            return match t.anchor {
+                Some(a) if a != EMPTY && self.recent.contains(&a) => Ok(()),
+                _ => Err("expired or wrong spend anchor"),
+            };
+        }
+        match (phased(self.net), t.anchor) {
+            (true, Some(a)) if a != EMPTY && self.recent.contains(&a) => Ok(()),
+            (false, None) => Ok(()),
+            _ => Err("expired or wrong spend anchor"),
+        }
+    }
+    fn available(&self, t: &Payment) -> R<Option<(String, Hash)>> {
+        self.window_ok(t)?;
+        let reg = t.registration()?;
+        if reg.is_some() {
+            check(ML, &t.key, &t.message(&self.net), &t.sig)?;
+        }
+        if let Some((name, id)) = &reg {
+            if self.names.contains_key(name) {
+                return Err("name already registered");
+            }
+            if self.names.values().any(|owner| owner == id) {
+                return Err("wallet already registered");
+            }
+        }
+        Ok(reg)
+    }
+    fn check_spacing(&self, time: u64) -> R<()> {
+        if phased(self.net) && self.next > 0 && time.saturating_sub(self.timestamp) < 300 {
+            return Err("network requires 300 seconds between rewards");
+        }
+        Ok(())
+    }
+    pub fn template(&self, miner: Hash, tx: Option<Payment>, timestamp: u64) -> R<Block> {
+        if let Some(t) = &tx {
+            self.available(t)?;
+        }
+        self.check_spacing(timestamp)?;
+        if monetary_network(self.net) && self.next == 0 && tx.is_some() {
+            return Err("genesis transaction");
+        }
+        let payout = self
+            .subsidy()
+            .checked_add(tx.as_ref().map_or(0, |t| t.fee))
+            .ok_or("fee overflow")?;
+        let mut b = Block {
+            shares: Vec::new(),
+            salt: EMPTY,
+            miner,
+            tx,
+            payout,
+            h: TapeAHeader {
+                magic: self.magic(),
+                protocol_version: 2,
+                active_suite_flags: ML,
+                height: self.next,
+                timestamp,
+                prev_block_id: self.parent,
+                tx_merkle_root: EMPTY,
+                compact_target_u64: self.bits()?,
+                nonce: 0,
+            },
+        };
+        b.h.tx_merkle_root = b.root(&self.net);
+        Ok(b)
+    }
+    fn credit(&mut self, id: Hash, owner: Hash, value: u64, unlock: u64) -> R<()> {
+        if owner == EMPTY
+            || value == 0
+            || self
+                .coins
+                .insert(
+                    id,
+                    Coin {
+                        owner,
+                        value,
+                        unlock,
+                    },
+                )
+                .is_some()
+        {
+            return Err("invalid output");
+        }
+        Ok(())
+    }
+    fn subsidy(&self) -> u64 {
+        if monetary_network(self.net) {
+            mainnet::block_subsidy_atoms(self.next)
+        } else {
+            block_subsidy_atoms(self.next)
+        }
+    }
+    fn transition(&self, b: &Block) -> R<Self> {
+        let h = &b.h;
+        self.check_spacing(h.timestamp)?;
+        let fees = b.tx.as_ref().map_or(0, |t| t.fee);
+        let subsidy = self.subsidy();
+        if (!monetary_network(self.net) && !validate_outputs(self.next, fees, &[b.payout]))
+            || subsidy.checked_add(fees) != Some(b.payout)
+        {
+            return Err("coinbase mismatch");
+        }
+        if h.height != self.next
+            || h.prev_block_id != self.parent
+            || h.magic != self.magic()
+            || h.protocol_version != 2
+            || h.active_suite_flags != ML
+            || h.timestamp < self.timestamp
+            || h.compact_target_u64 != self.bits()?
+            || h.tx_merkle_root != b.root(&self.net)
+        {
+            return Err("header or Merkle mismatch");
+        }
+        let mut next = self.clone();
+        if let Some(t) = &b.tx {
+            if let Some((name, id)) = self.available(t)? {
+                check(ML, &t.key, &t.message(&self.net), &t.sig)?;
+                next.names.insert(name, id);
+            } else {
+                let coin = next
+                    .coins
+                    .remove(&t.input)
+                    .ok_or("missing or spent input")?;
+                if self.next < coin.unlock {
+                    return Err("immature");
+                }
+                if lock(ML, &t.key)? != coin.owner {
+                    return Err("owner mismatch");
+                }
+                let change = t
+                    .amount
+                    .checked_add(t.fee)
+                    .and_then(|v| coin.value.checked_sub(v))
+                    .ok_or("overspend")?;
+                check(ML, &t.key, &t.message(&self.net), &t.sig)?;
+                let id = t.id(&self.net);
+                next.credit(id, t.recipient, t.amount, 0)?;
+                if change > 0 {
+                    next.credit(hash(&[b"QDEV_CHANGE", &id]), coin.owner, change, 0)?
+                }
+            }
+        }
+        if self.net == om_id() {
+            let owners: Vec<_> = b.shares().iter().map(|s| s.owner).collect();
+            let outputs = next.window.advance(
+                b.miner, work(h.compact_target_u64).ok_or("target")?, &owners, b.payout,
+            )?;
+            let unlock = self.next.checked_add(mainnet::COINBASE_MATURITY).ok_or("height overflow")?;
+            for (owner, value) in outputs {
+                next.credit(b.reward_id(owner), owner, value, unlock)?;
+            }
+        } else if b.payout > 0 {
+            next.credit(
+                b.coinbase(&self.net),
+                b.miner,
+                b.payout,
+                self.next
+                    .checked_add(if monetary_network(self.net) {
+                        mainnet::COINBASE_MATURITY
+                    } else {
+                        COINBASE_MATURITY
+                    })
+                    .ok_or("height overflow")?,
+            )?
+        }
+        next.issued = if monetary_network(self.net) {
+            if self.next == 0 && b.tx.is_some() {
+                return Err("genesis transaction");
+            }
+            mainnet::issued_after_coinbase(self.next, fees, b.payout, self.issued)
+        } else {
+            self.issued
+                .checked_add(subsidy)
+                .filter(|v| *v <= MAX_SUPPLY_ATOMS)
+        }
+        .ok_or("supply")?;
+        if next
+            .coins
+            .values()
+            .try_fold(0u64, |s, c| s.checked_add(c.value))
+            != Some(next.issued)
+        {
+            return Err("supply conservation");
+        }
+        next.parent = h.block_id();
+        next.chainwork = self
+            .chainwork
+            .checked_add(work(h.compact_target_u64).ok_or("target")?)
+            .ok_or("work overflow")?;
+        if self.next == 0 {
+            next.first_time = h.timestamp;
+        }
+        next.recent.rotate_right(1);
+        next.recent[0] = next.parent;
+        next.next = self.next.checked_add(1).ok_or("height overflow")?;
+        next.timestamp = h.timestamp;
+        Ok(next)
+    }
+    pub fn verify(&self, b: &Block, worker: &mut Worker) -> R<Self> {
+        if monetary_network(self.net) && b.salt == EMPTY {
+            return Err("unsealed QOIN challenge");
+        }
+        if self.net == qtst() && b.salt == EMPTY {
+            return Err("unsealed QTST challenge");
+        }
+        let next = self.transition(b)?;
+        // Pin the full disposable rehearsal block. Never auto-select the first peer's genesis.
+        if self.net == mainnet_id()
+            && self.next == 0
+            && hex::encode(b.bytes()) != include_str!("../../../scripts/rc-genesis.hex").trim()
+        {
+            return Err("wrong QOIN candidate genesis");
+        }
+        if !worker.valid(&b.h, &self.net)? {
+            return Err("invalid RandomX proof");
+        }
+        self.check_shares(b, worker)?;
+        Ok(next)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn spends() {
+        let a = qoin_crypto::create(ML).unwrap();
+        let owner = lock(ML, &public(ML, &a).unwrap()).unwrap();
+        let mut s = State::new([2; 32]);
+        let b = s.template(owner, None, 1).unwrap();
+        let id = b.coinbase(&s.net);
+        let mut bad = b.clone();
+        bad.payout += 1;
+        bad.h.tx_merkle_root = bad.root(&s.net);
+        assert_eq!(s.transition(&bad), Err("coinbase mismatch"));
+        s = s.transition(&b).unwrap();
+        let p = Payment::issue(&s.net, &a, id, [3; 32], 133700000, 1).unwrap();
+        for _ in 1..60 {
+            let b = s.template(owner, Some(p.clone()), 1).unwrap();
+            assert_eq!(s.transition(&b), Err("immature"));
+            s = s.transition(&s.template(owner, None, 1).unwrap()).unwrap();
+        }
+        let mut forged = p.clone();
+        forged.amount += 1;
+        assert!(s
+            .transition(&s.template(owner, Some(forged), 2).unwrap())
+            .is_err());
+        let other = Payment::issue(&[4; 32], &a, id, [3; 32], 1, 1).unwrap();
+        assert!(s
+            .transition(&s.template(owner, Some(other), 2).unwrap())
+            .is_err());
+        let b = s.template(owner, Some(p.clone()), 2).unwrap();
+        let raw = b.bytes();
+        for n in 0..raw.len() {
+            if n != 144 {
+                assert!(Block::parse(&raw[..n]).is_err())
+            }
+        }
+        s = s.transition(&Block::parse(&raw).unwrap()).unwrap();
+        assert_eq!(
+            s.transition(&s.template(owner, Some(p), 2).unwrap()),
+            Err("missing or spent input")
+        );
+    }
+}
+
+#[cfg(test)]
+mod qtst_tests {
+    use super::*;
+    #[test]
+    fn rolling_window() {
+        let sk = qoin_crypto::create(ML).unwrap();
+        let owner = lock(ML, &public(ML, &sk).unwrap()).unwrap();
+        let mut s = State::new(qtst());
+        let mine = |s: &State| {
+            s.transition(&s.template(owner, None, s.timestamp + 300).unwrap())
+                .unwrap()
+        };
+        let input = s
+            .template(owner, None, s.timestamp + 300)
+            .unwrap()
+            .coinbase(&s.net);
+        for _ in 0..60 {
+            s = mine(&s)
+        }
+        let p = Payment::window(s.parent, &sk, input, [3; 32], 123, 1).unwrap();
+        let candidate = |s: &State, p: Payment| {
+            let mut b = s.template(owner, None, s.timestamp + 300).unwrap();
+            b.payout += p.fee;
+            b.tx = Some(p);
+            b.h.tx_merkle_root = b.root(&s.net);
+            s.transition(&b)
+        };
+        let mut changed = p.clone();
+        changed.anchor = Some(s.recent[1]);
+        assert_eq!(candidate(&s, changed), Err("invalid signature"));
+        let mut orphan = p.clone();
+        orphan.anchor = Some([55; 32]);
+        assert_eq!(candidate(&s, orphan), Err("expired or wrong spend anchor"));
+        let old = Payment::issue(&[8; 32], &sk, input, [3; 32], 123, 1).unwrap();
+        assert!(candidate(&s, old).is_err());
+        for _ in 0..3 {
+            assert!(candidate(&s, p.clone()).is_ok());
+            s = mine(&s);
+        }
+        assert_eq!(candidate(&s, p), Err("expired or wrong spend anchor"));
+    }
+    #[test]
+    fn waveform_is_not_mint_authority() {
+        let s = State::new(qtst());
+        let mut b = s.template([1; 32], None, s.timestamp + 300).unwrap();
+        let mut worker = qoin_pow::Worker::default();
+        assert_eq!(s.verify(&b, &mut worker), Err("unsealed QTST challenge"));
+
+        // Even the exact canonical Part A digest and a valid seal cannot
+        // authorize issuance without proof of work.
+        let digest = qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false);
+        b.seal([7; 32], digest);
+        let invalid_nonce = (0..128u64)
+            .find(|nonce| {
+                b.h.nonce = *nonce;
+                !worker.valid(&b.h, &s.net).unwrap()
+            })
+            .expect("find a nonce that fails the target");
+        b.h.nonce = invalid_nonce;
+        assert_eq!(s.verify(&b, &mut worker), Err("invalid RandomX proof"));
+        assert_eq!(s.issued, 0);
+        assert!(s.coins.is_empty());
+    }
+
+    #[test]
+    fn difficulty_rules() {
+        let mut s = State::new(qtst());
+        let t = s.timestamp;
+        for ts in [t, t + 300] {
+            let b = s.template([1; 32], None, ts).unwrap();
+            s = s.transition(&b).unwrap();
+        }
+        assert_eq!(s.bits(), Ok(START));
+        s.timestamp += 172800;
+        assert_eq!(s.bits(), Ok(0x203ffffe));
+        let mut b = s.template([1; 32], None, s.timestamp + 300).unwrap();
+        b.h.compact_target_u64 = BITS;
+        assert!(s.transition(&b).is_err());
+        b.h.compact_target_u64 = s.bits().unwrap();
+        b.h.magic = DEV_MAGIC;
+        assert!(s.transition(&b).is_err());
+        assert_eq!(work(FLOOR), Some(4294967295));
+        for invalid in [0, 0x20000100, 0x1f800001, BITS + 1, FLOOR - 1, u64::MAX] {
+            assert_eq!(work(invalid), None);
+        }
+    }
+}
+
+#[test]
+fn registry_is_signed_and_follows_chain_state() {
+    for bad in [
+        "Foo.qoin.me",
+        "-hi.qoin.me",
+        "a-.qoin.me",
+        "x.y.qoin.me",
+        "xn--a.qoin.me",
+        "é.qoin.me",
+        ".qoin.me",
+        "a\0.qoin.me",
+        "name.qoin.me ",
+    ] {
+        assert!(name_code(bad).is_err());
+    }
+    let sk = qoin_crypto::create(ML).unwrap();
+    let s = State::new(qtst());
+    let t = Payment::register(s.parent, &sk, "test.qoin.me").unwrap();
+    let block = |p| s.template([5; 32], Some(p), s.timestamp).unwrap();
+    let mut changed = t.clone();
+    changed.recipient = name_code("other.qoin.me").unwrap();
+    assert_eq!(
+        s.template([5; 32], Some(changed), s.timestamp).unwrap_err(),
+        "invalid signature"
+    );
+    let mut exploit = t.clone();
+    exploit.fee = 1;
+    assert!(s.template([5; 32], Some(exploit), s.timestamp).is_err());
+    let next = s.transition(&block(t.clone())).unwrap();
+    assert!(s.names.is_empty());
+    assert_eq!(next.names["test.qoin.me"], lock(ML, &t.key).unwrap());
+    assert_eq!(next.coins.len(), 1);
+    assert_eq!(next.issued, block_subsidy_atoms(0));
+    let second = Payment::register(next.parent, &sk, "alias.qoin.me").unwrap();
+    assert!(next
+        .template([5; 32], Some(second), next.timestamp)
+        .is_err());
+    assert!(State::new([2; 32])
+        .template([5; 32], Some(t), s.timestamp)
+        .is_err());
+}
+
+/// Optional device witness. Never an issuance authority or proof of humanity.
+pub mod resonance {
+    use qoin_crypto::{check, public, sign, ML};
+    use qoin_primitives::{
+        hash,
+        q_lut::Q_LUT,
+        tape_b::{phase_increment_48k, synth_sample_i16, SAMPLE_RATE, SOLFEGGIO_HZ},
+        Hash,
+    };
+
+    pub const OFFSETS_NHZ: [u64; 4] =
+        [4_000_000_000, 7_830_000_000, 10_100_000_000, 11_110_000_000];
+    pub const WITNESS_SECONDS: u32 = 4;
+    pub const TUNERS_HZ: [u64; 4] = [432, 528, 777, 888];
+    pub const STAGES: usize = 3;
+    pub const NOISE_PEAK: i32 = 2048;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ResonanceState {
+        pub carrier_nhz: u64,
+        pub offset_nhz: u64,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Voice {
+        pub id: Hash,
+        pub states: [ResonanceState; STAGES],
+        pub tuner_nhz: u64,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct Receipt {
+        pub public_key: Vec<u8>,
+        pub pcm_digest: Hash,
+        pub signature: Vec<u8>,
+    }
+
+    pub fn voice(network: &Hash, pk: &[u8]) -> Result<Voice, &'static str> {
+        if pk.len() != 1952 {
+            return Err("invalid witness public key length");
+        }
+        let id = hash(&[b"QOIN_WITNESS_ID_V1", network, pk]);
+        let profile = hash(&[b"QOIN_WITNESS_PROFILE_V2", &id]);
+        let states = std::array::from_fn(|i| {
+            let n = u16::from_le_bytes([profile[2 * i], profile[2 * i + 1]]);
+            let slot = usize::from(n) % 36;
+            ResonanceState {
+                carrier_nhz: SOLFEGGIO_HZ[slot / 4] * 1_000_000_000,
+                offset_nhz: OFFSETS_NHZ[slot % 4],
+            }
+        });
+        Ok(Voice {
+            id,
+            states,
+            tuner_nhz: TUNERS_HZ[usize::from(profile[6]) % 4] * 1_000_000_000,
+        })
+    }
+
+    /// Public deterministic audio PRNG; never use it for cryptographic keys.
+    struct FrostNoise {
+        rng: u64,
+        rows: [i32; 12],
+        frame: u32,
+        brown: i32,
+    }
+
+    impl FrostNoise {
+        fn white(&mut self) -> i32 {
+            self.rng = self.rng.wrapping_add(0x9e3779b97f4a7c15);
+            let mut z = self.rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            z ^= z >> 31;
+            i32::from((z >> 48) as i16)
+        }
+
+        fn new(seed: &Hash) -> Self {
+            let mut noise = Self {
+                rng: u64::from_le_bytes(seed[..8].try_into().unwrap()),
+                rows: [0; 12],
+                frame: 0,
+                brown: 0,
+            };
+            for i in 0..noise.rows.len() {
+                noise.rows[i] = noise.white();
+            }
+            noise
+        }
+
+        fn next(&mut self) -> i32 {
+            self.frame += 1;
+            // Octave-spaced sample-and-hold rows approximate pink noise.
+            let row = self.frame.trailing_zeros() as usize;
+            if row < self.rows.len() {
+                self.rows[row] = self.white();
+            }
+            let pink = (self.rows.iter().sum::<i32>() + self.white()) / 4;
+            // Bounded leaky integration approximates brown noise above
+            // its low-frequency knee, without unbounded DC drift.
+            let white = self.white();
+            self.brown += (white - self.brown) / 64;
+            ((pink + 4 * self.brown) / 16).clamp(-NOISE_PEAK, NOISE_PEAK)
+        }
+    }
+
+    /// Separate witness PCM: does not alter canonical block audio or FrostSync.
+    pub fn pcm(v: &Voice, block: &Hash, challenge: &Hash) -> Vec<u8> {
+        let seed = hash(&[b"QOIN_WITNESS_PCM_V3", &v.id, block, challenge]);
+        let mut l = u32::from_le_bytes(seed[..4].try_into().unwrap());
+        let mut r = u32::from_le_bytes(seed[4..8].try_into().unwrap());
+        let mut t = u32::from_le_bytes(seed[8..12].try_into().unwrap());
+        let it = phase_increment_48k(v.tuner_nhz);
+        let mut noise = FrostNoise::new(&hash(&[b"QOIN_FROSTNOISE_V1", &seed]));
+        let frames = (WITNESS_SECONDS * SAMPLE_RATE) as usize;
+        let mut bytes = Vec::with_capacity(frames * 4);
+        for state in &v.states {
+            let il = phase_increment_48k(state.carrier_nhz);
+            let ir = phase_increment_48k(state.carrier_nhz + state.offset_nhz);
+            for _ in 0..frames / STAGES {
+                // Phase accumulators survive stage changes. The common-mode
+                // tuner has one eighth gain, leaving ample PCM headroom.
+                let tune = i32::from(synth_sample_i16(t, &Q_LUT));
+                let texture = noise.next();
+                for phase in [l, r] {
+                    let primary = i32::from(synth_sample_i16(phase, &Q_LUT));
+                    let sample = (((6 * primary + tune) >> 3) + texture) as i16;
+                    bytes.extend_from_slice(&sample.to_le_bytes());
+                }
+                l = l.wrapping_add(il);
+                r = r.wrapping_add(ir);
+                t = t.wrapping_add(it);
+            }
+        }
+        bytes
+    }
+
+    fn message(network: &Hash, block: &Hash, challenge: &Hash, id: &Hash, digest: &Hash) -> Hash {
+        hash(&[
+            b"QOIN_WITNESS_RECEIPT_V3",
+            network,
+            block,
+            challenge,
+            id,
+            digest,
+        ])
+    }
+
+    /// Use an independent observer key, not a wallet spend key.
+    pub fn attest(
+        network: &Hash,
+        block: &Hash,
+        challenge: &Hash,
+        observer_secret: &[u8],
+    ) -> Result<Receipt, &'static str> {
+        if *challenge == [0; 32] {
+            return Err("missing witness challenge");
+        }
+        let public_key = public(ML, observer_secret)?;
+        let v = voice(network, &public_key)?;
+        let pcm_digest = hash(&[&pcm(&v, block, challenge)]);
+        let signature = sign(
+            ML,
+            observer_secret,
+            &message(network, block, challenge, &v.id, &pcm_digest),
+        )?;
+        Ok(Receipt {
+            public_key,
+            pcm_digest,
+            signature,
+        })
+    }
+
+    /// Caller must supply a fresh, outstanding challenge and an independently
+    /// validated block, and consume the challenge after success.
+    pub fn verify(
+        network: &Hash,
+        block: &Hash,
+        challenge: &Hash,
+        receipt: &Receipt,
+    ) -> Result<Hash, &'static str> {
+        if *challenge == [0; 32] {
+            return Err("missing witness challenge");
+        }
+        let v = voice(network, &receipt.public_key)?;
+        check(
+            ML,
+            &receipt.public_key,
+            &message(network, block, challenge, &v.id, &receipt.pcm_digest),
+            &receipt.signature,
+        )?;
+        if hash(&[&pcm(&v, block, challenge)]) != receipt.pcm_digest {
+            return Err("witness PCM mismatch");
+        }
+        Ok(v.id)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn frostnoise_is_bounded_reproducible_and_seeded() {
+            let mut a = FrostNoise::new(&[1; 32]);
+            let mut b = FrostNoise::new(&[1; 32]);
+            let mut c = FrostNoise::new(&[2; 32]);
+            let mut distinct = false;
+            let mut nonzero = false;
+            for _ in 0..192_000 {
+                let x = a.next();
+                assert_eq!(x, b.next());
+                assert!(x.abs() <= NOISE_PEAK);
+                distinct |= x != c.next();
+                nonzero |= x != 0;
+            }
+            assert!(distinct && nonzero);
+        }
+
+        #[test]
+        fn signed_voice_is_bound_to_network_block_and_challenge() {
+            let net = [1; 32];
+            let block = [2; 32];
+            let challenge = [3; 32];
+            let sk = qoin_crypto::create(ML).unwrap();
+            let receipt = attest(&net, &block, &challenge, &sk).unwrap();
+            let v = voice(&net, &receipt.public_key).unwrap();
+            let audio = pcm(&v, &block, &challenge);
+            assert_eq!(audio.len(), 768_000);
+            assert_eq!(audio, pcm(&v, &block, &challenge));
+            assert!(TUNERS_HZ.contains(&(v.tuner_nhz / 1_000_000_000)));
+            for state in v.states {
+                assert!(SOLFEGGIO_HZ.contains(&(state.carrier_nhz / 1_000_000_000)));
+                assert!(OFFSETS_NHZ.contains(&state.offset_nhz));
+            }
+            assert!(audio.chunks_exact(2).all(|s| {
+                i32::from(i16::from_le_bytes([s[0], s[1]])).abs() <= 21_504 + NOISE_PEAK
+            }));
+            let mut retuned = v.clone();
+            retuned.tuner_nhz = if v.tuner_nhz == 432_000_000_000 {
+                528_000_000_000
+            } else {
+                432_000_000_000
+            };
+            assert_ne!(audio, pcm(&retuned, &block, &challenge));
+            assert_eq!(verify(&net, &block, &challenge, &receipt), Ok(v.id));
+            assert!(verify(&[9; 32], &block, &challenge, &receipt).is_err());
+            assert!(verify(&net, &[9; 32], &challenge, &receipt).is_err());
+            assert!(verify(&net, &block, &[9; 32], &receipt).is_err());
+            assert!(attest(&net, &block, &[0; 32], &sk).is_err());
+            let mut altered = receipt.clone();
+            altered.pcm_digest[0] ^= 1;
+            assert!(verify(&net, &block, &challenge, &altered).is_err());
+            let other = qoin_crypto::create(ML).unwrap();
+            let second = attest(&net, &block, &challenge, &other).unwrap();
+            assert_ne!(v.id, verify(&net, &block, &challenge, &second).unwrap());
+            assert_ne!(receipt.pcm_digest, second.pcm_digest);
+        }
+    }
+}
+
+#[test]
+fn registry_non_qtst_network_binding() {
+    let s = State::new([2; 32]);
+    let sk = qoin_crypto::create(ML).unwrap();
+    let t = Payment::register_network(&s.net, s.parent, &sk, "alice.qoin.me").unwrap();
+    let b = s.template([5; 32], Some(t.clone()), 1).unwrap();
+    let next = s.transition(&Block::parse(&b.bytes()).unwrap()).unwrap();
+    assert_eq!(next.names["alice.qoin.me"], lock(ML, &t.key).unwrap());
+    assert!(next.template([5; 32], Some(t), 2).is_err());
+    let wrong = Payment::register_network(&[3; 32], s.parent, &sk, "bob.qoin.me").unwrap();
+    assert!(s.template([5; 32], Some(wrong), 1).is_err());
+}
+
+#[test]
+fn candidate_subsidy_and_maturity() {
+    let mut state = State::new(mainnet_id());
+    let mut b = state.template([1; 32], None, 300).unwrap();
+    assert_eq!(b.payout, 1_337_013_370);
+    assert_eq!(b.h.magic, MAINNET_MAGIC);
+    assert_eq!(state.issued, 0);
+    let cb = b.coinbase(&state.net);
+    assert_eq!(state.transition(&b).unwrap().coins[&cb].unlock, 60);
+    for wrong in [0, 1_337_013_369, 1_337_013_371, 1_337_082_420] {
+        b.payout = wrong;
+        b.h.tx_merkle_root = b.root(&state.net);
+        assert_eq!(state.transition(&b), Err("coinbase mismatch"));
+    }
+    state.next = mainnet::TERMINAL_HEIGHT;
+    assert_eq!(
+        state.template([1; 32], None, 300).unwrap().payout,
+        mainnet::TERMINAL_DUST_ATOMS
+    );
+    state.next += 1;
+    assert_eq!(state.template([1; 32], None, 300).unwrap().payout, 0);
+}
+
+#[test]
+fn om_starts_empty_and_rejects_rehearsal() {
+    let state = State::new(om_id());
+    assert_ne!(state.net, mainnet_id());
+    assert_eq!((state.next, state.issued, state.chainwork), (0, 0, 0));
+    assert!(state.coins.is_empty() && state.names.is_empty());
+    let raw = hex::decode(include_str!("../../../scripts/rc-genesis.hex").trim()).unwrap();
+    let rc = Block::parse(&raw).unwrap();
+    assert!(state.verify(&rc, &mut Worker::default()).is_err());
+    let b = state.template([1;32], None, 1798761600).unwrap();
+    assert_eq!(b.h.prev_block_id, om_id());
+    assert_eq!(b.wave_network(), om_id());
+    assert_eq!(b.payout, 1_337_013_370);
+    assert_eq!(Block::parse(&b.bytes()).unwrap().bytes(), b.bytes());
+    assert!(state.verify(&b, &mut Worker::default()).is_err());
+}

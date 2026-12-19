@@ -1,0 +1,25 @@
+name: Frostnote VPS runner smoke test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/frostnote-vps-smoke.yml']
+permissions: {}
+concurrency:
+  group: frostnote-vps-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.repository == 'FrosTether/Frostnote' && github.ref == 'refs/heads/main'
+    runs-on: frostnote-vps-test
+    timeout-minutes: 2
+    steps:
+      - name: Verify runner identity and service account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = frostqoin-cloudzy
+          test "$(id -un)" = frostdeploy
+          test "$(id -u)" -ne 0
+          test "$(uname -m)" = x86_64
+          printf '%s\n' FROSTNOTE_VPS_SMOKE_PASS

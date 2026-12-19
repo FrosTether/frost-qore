@@ -1,0 +1,10 @@
+[package]
+name = "qoin-p2p"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+
+[dependencies]
+hex.workspace = true
+qoin-primitives = {path="../../crates/qoin-primitives"}

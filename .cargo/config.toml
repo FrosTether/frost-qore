@@ -1,0 +1,11 @@
+[resolver]
+incompatible-rust-versions = "fallback"
+
+[profile.test.package.fips205]
+opt-level = 3
+[profile.test.package.sha3]
+opt-level = 3
+[profile.test.package.keccak]
+opt-level = 3
+[profile.test.package.qoin-primitives]
+opt-level = 3

@@ -1,0 +1,22 @@
+[package]
+name = "frostweaver"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+
+[dependencies]
+hex.workspace = true
+qoin-consensus = {path="../../crates/qoin-consensus"}
+qoin-primitives = {path="../../crates/qoin-primitives"}
+qoin-pow = {path="../../crates/qoin-pow"}
+qoin-p2p = {path="../../crates/qoin-p2p"}
+qoin-wallet = { path="../../crates/qoin-wallet", optional=true }
+eframe = {version="=0.31.1",default-features=false,features=["default_fonts","x11","wgpu","glow"],optional=true}
+zeroize = {workspace=true,optional=true}
+[features]
+desktop=["dep:eframe","dep:qoin-wallet","dep:zeroize"]
+[[bin]]
+name="qoin-desktop"
+path="src/desktop.rs"
+required-features=["desktop"]
