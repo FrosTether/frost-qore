@@ -6,11 +6,11 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
 /** Read-only client for a FrostQore node's public port (QDEV length-prefixed frames). */
-final class Node {
+public final class Node {
     private static final int LIMIT = 65536;
     private Node() {}
 
-    static String call(String target, String command) throws IOException {
+    public static String call(String target, String command) throws IOException {
         String host = "127.0.0.1";
         String port = target.trim();
         int colon = port.lastIndexOf(':');
@@ -46,7 +46,7 @@ final class Node {
     }
 
     /** Returns {available, immature} for a 64-hex public lock. */
-    static String[] balance(String target, String lock) throws IOException {
+    public static String[] balance(String target, String lock) throws IOException {
         if (!lock.matches("[0-9a-f]{64}")) throw new IOException("Bad public lock");
         String[] network = call(target, "status").split(" ");
         if (network.length != 7) throw new IOException("Not a FrostQore node");

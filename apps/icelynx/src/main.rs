@@ -2,10 +2,14 @@ use qoin_consensus::{parse_hash, Block};
 use qoin_p2p::rpc;
 use qoin_primitives::monetary::display;
 use std::env;
+mod web;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<_> = env::args().collect();
+    if a.len() == 4 && a[1] == "--http" {
+        return web::serve(&a[2], &a[3]);
+    }
     if a.len() < 2 {
-        return Err("icelynx [HOST:]PORT [HEIGHT | sync DEST_PORT]".into());
+        return Err("icelynx [HOST:]PORT [HEIGHT | sync DEST_PORT] | icelynx --http LISTEN [HOST:]PORT".into());
     }
     let port = a[1].as_str();
     let status = rpc(port, "status")?;

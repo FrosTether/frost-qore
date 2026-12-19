@@ -17,3 +17,5 @@ __pycache__/
 *.blk
 *.key
 .env
+android/out/
+android/weaver/out/
