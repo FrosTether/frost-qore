@@ -1,6 +1,6 @@
 # SINEing — send Qoins by sound
 
-Status: design spec, not built. Owner: Jacob T. Frost. Branch: `docs/sineing`.
+Status: consensus rules built on the test chains; audio and app not built yet. Owner: Jacob T. Frost. Branch: `docs/sineing`.
 
 SINEing is an opt-in feature of the Qoin.me wallet. It moves an already
 signed FrostQoin payment from one phone to another as audio, so a transfer
@@ -77,41 +77,51 @@ transfer and missing blocks can be replayed on their own.
 4. **Replays are harmless.** A recorded SINE replays the same payment id,
    which the network accepts once. The wallet ignores ids it already has.
 5. **Pending is not paid.** Until a node has mined it, a SINE can be a
-   double-spend. The UI must never show pending SINEs as spendable balance.
+   double-spend. The UI must never show waiting SINEs as spendable balance.
 6. **Offline cap.** A wallet will not SINE more than a set amount (owner
    picks) until it has synced again.
 7. **Mic only on Listen.** `RECORD_AUDIO` is requested at runtime on the
    Listen screen and released when it closes. No background listening.
 
-## The anchor window — blocker for long offline use
+## The anchor window
 
-Every spend carries a recent block anchor, and consensus only accepts anchors
-in the last 3 block hashes (`recent: [Hash; 3]` in
-`crates/qoin-consensus/src/lib.rs`, `window_ok`). Wallets sign with
-`recent[1]`. With 300-second blocks, a signed payment expires about 10–15
+Every spend carries a recent block anchor. Normal payments must still use one
+of the last 3 block hashes (`SPEND_WINDOW`), so they expire about 10–15
 minutes after the sender last synced.
 
-So with today's rules, SINEing works for **short offline gaps**: the sender
-synced recently and the receiver (or sender) reaches a node within minutes.
-It does not work for a phone that has been offline for hours.
+**Built (Dec 19, 2026, owner's call): SINEd payments get a 288-block window
+(`SINE_WINDOW`, about 24 hours at 300 s).** Consensus changes in
+`crates/qoin-consensus/src/lib.rs`:
 
-Options, owner's call:
+- `Payment` has a `sine` flag. On the wire a SINEd payment is 5376 bytes:
+  the suite id, then the mark `S`, then the normal anchored layout.
+- It is signed under its own tag, `QOIN_SINE_V1`, so a SINE can't be turned
+  into a normal payment or back without breaking the signature.
+- `State` keeps the last 288 block hashes. Normal payments are checked
+  against the newest 3; SINEd payments against all 288.
+- Only the zero-value test chains accept SINEs (`sine_network`: QTST and
+  OM-REHEARSAL). The OM anchor and QOIN mainnet refuse to sign or accept
+  them until a mainnet decision is made.
+- New network ids, because the rules changed: QTST v6
+  (`.../spend-window-3/sine-window-288`) and OM-REHEARSAL v2
+  (`QOIN/OM-REHEARSAL/v2/zero-value/sine-window-288`). Old QTST v5 and
+  rehearsal v1 data won't load on the new nodes.
+- Wallet CLI: `qoinlocker sine PORT WALLET INPUT LOCK ATOMS FEE OUT` asks the
+  node for the tip, signs a SINEd payment and writes the 5376-byte file.
+- Test: `qtst_tests::sine_window` checks the round trip, kind flipping,
+  network refusal, the 3-block normal expiry, the last valid SINE block, the
+  first expired one, and that a SINE spends a coin only once.
 
-- **A. Keep the rule.** SINEing is "offline for minutes". Simple, no
-  consensus change. The UI shows how long the SINE stays valid.
-- **B. Longer window for SINE payments.** A separate payment kind with, for
-  example, a 288-block (24-hour) anchor window. Needs a consensus change and
-  a new network id, and makes double-spend races last longer.
-- **C. Hardware-enforced wallets.** Not possible on stock Android without
-  secure-element work; out of scope for v1.
+The tradeoff: a double-spend race can now last up to 24 hours instead of
+minutes, which is why confirmation is still held.
 
-**Owner's pick (Dec 19, 2026): A, with confirmation held until later.**
-The 3-block rule stays. A received SINE is never confirmed on the spot:
+**Confirmation is held until later.** A received SINE is never confirmed on
+the spot:
 
 1. Receiver shows **SINEd · waiting**. It is not counted as balance.
-2. If either phone reaches a node before the anchor expires, the payment is
+2. If either phone reaches a node within about 24 hours, the payment is
    mined and the SINE becomes **SINEd · confirmed**.
-3. If the anchor expires first, the payment as sent is dead. The sender's
+3. If the 24-hour window passes first, the payment as sent is dead. The sender's
    wallet keeps a local promise record and locks that coin so it can't be
    spent elsewhere from this wallet. On its next sync it re-signs the same
    input, recipient and amount with a fresh anchor and relays it.
@@ -133,7 +143,7 @@ once queue behind each other.
 
 | Phase | What | Gate to move on |
 |---|---|---|
-| 0 | This spec; anchor option A with held confirmation (picked); owner still picks the offline cap | Cap written here |
+| 0 | This spec; 288-block SINE window built with held confirmation; owner still picks the offline cap | Cap written here |
 | 1 | Audio modem test page: two phones swap a dummy 5375-byte frame; measure speed and error rate in a quiet room, a kitchen and outdoors | Reliable under 60 s in a normal room |
 | 2 | Send on Android (Qoin.me has no send yet) on the zero-value test chain at test.finux.tech | A normal spend mined from a phone |
 | 3 | SINEing in Qoin.me behind a settings switch, off by default, test chain only | Two phones, airplane mode, SINE mined after reconnect; replay and forgery tests pass |

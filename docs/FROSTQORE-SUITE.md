@@ -17,11 +17,12 @@ frost-qore is the home of the one FrostQoin chain. `main` starts as an unchanged
 
 ## What this branch adds
 
-1. **OM-REHEARSAL network.** The shared-reward rules (13.37013370 first subsidy, 80% share pool, 20% sealer bonus, 12-track window, 60-block maturity) existed in consensus, but no node could open them. `qoin-node DATA PORT OM-REHEARSAL` now runs them privately on network id `SHA3-256("QOIN/OM-REHEARSAL/v1/zero-value" ‖ OM id)` with header magic `QOMR`. Its blocks, shares and coins never verify on the OM anchor or QOIN mainnet. This is a new design choice, not recovered history.
+1. **OM-REHEARSAL network.** The shared-reward rules (13.37013370 first subsidy, 80% share pool, 20% sealer bonus, 12-track window, 60-block maturity) existed in consensus, but no node could open them. `qoin-node DATA PORT OM-REHEARSAL` now runs them privately on network id `SHA3-256("QOIN/OM-REHEARSAL/v2/zero-value/sine-window-288" ‖ OM id)` (v1 until the SINE change) with header magic `QOMR`. Its blocks, shares and coins never verify on the OM anchor or QOIN mainnet. This is a new design choice, not recovered history.
 2. **Restart and recovery (review blockers 1 and 4).** Reloading stored blocks no longer needs the old QTST receipts folder or a correct clock. A missing receipt is rebuilt from the header time, consensus still checks proof, Part A and 300 s spacing, and an early forged receipt is still refused. Moving a balance to a new machine is: copy the wallet backup and the `.blk` files, then start the node.
 3. **Tape B record (review blocker 3).** Record version 1 hashed only the first second, which is the shared 40 Hz sync, so the PCM digest was the same for every seed. Version 2 binds the Part A and Part B digests of the full five minutes. Tape B is not consensus data, so no network id changes. Old tape values will differ after upgrade.
 4. **One reward schedule (review blocker 5).** Owner's pick: 13.37013370 over 73 epochs on every network, cap 33,000,000.08241991. QTST moves to v5 with a new network id; v4 data is retired and refused.
 5. **IceLynx** for the shared networks, and **FrostWeaver `--share`** for any shared network.
+6. **SINEd payments (Dec 19, 2026).** A spend signed for SINEing stays valid for 288 blocks (about 24 hours) instead of 3, on QTST and OM-REHEARSAL only. QTST moves to v6 and OM-REHEARSAL to v2 with new network ids; v5 and rehearsal v1 data are retired. See `docs/SINEING.md`.
 
 ## Public port and peers
 
