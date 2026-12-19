@@ -1,6 +1,7 @@
 package dev.finux.qoin;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.os.*;
 import android.view.*;
 import android.graphics.*;
@@ -271,7 +272,9 @@ public final class MainActivity extends Activity {
         tag("FIRST PAYOUT   /   PUBLIC LOCK");
         TextView lock=txt(primary,16,FG,9);lock.setTypeface(Typeface.MONOSPACE);
         lock.setTextIsSelectable(true);lock.setBackground(box(PANEL,0));lock.setPadding(dp(13),dp(13),dp(13),dp(13));
-        note("For identification only. No live deposits, balance, name registration or payments.");
+        note("Balance comes from a FrostQore node you choose. Sending and name registration are not in the app yet.");
+        final TextView shown=txt("",15,DIM,6);
+        action("Check balance",false,()->askNode(shown));
         action("Copy public identifier",false,()->{
             ClipboardManager cm=getSystemService(ClipboardManager.class);
             cm.setPrimaryClip(ClipData.newPlainText("Qoin.me public identifier","QME1:M:1337:"+primary));
@@ -294,6 +297,32 @@ public final class MainActivity extends Activity {
             note("All five keys share this encrypted backup. Keep your passphrase separate.");
         }
         action("Lock wallet",false,()->home(""));
+    }
+    void askNode(TextView shown){
+        final SharedPreferences prefs=getSharedPreferences("node",MODE_PRIVATE);
+        final EditText field=new EditText(this);
+        field.setSingleLine(true);field.setHint("node.example.com:47101");
+        field.setText(prefs.getString("address",""));
+        new AlertDialog.Builder(this).setTitle("FrostQore node (HOST:PORT)").setView(field)
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Check",(d,w)->{
+                final String target=field.getText().toString().trim();
+                prefs.edit().putString("address",target).apply();
+                final String lock=primary;
+                final int ticket=epoch;
+                shown.setText("Asking "+target+"…");
+                IO.execute(()->{
+                    String line;
+                    try{
+                        String[] r=Node.balance(target,lock);
+                        line=r[0]+" QOIN available, "+r[1]+" maturing\n"+r[2]+" · height "+r[3];
+                    }catch(IOException e){
+                        line="Could not read the balance: "+(e.getMessage()==null?"no reply":e.getMessage());
+                    }
+                    final String text=line;
+                    runOnUiThread(()->{if(ticket==epoch && primary!=null)shown.setText(text);});
+                });
+            }).show();
     }
     void stopTone(){if(sound!=null){try{sound.stop();}catch(Exception ignored){}sound.release();sound=null;}}
     void tone(){

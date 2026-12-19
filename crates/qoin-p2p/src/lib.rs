@@ -1,9 +1,34 @@
-//! Length-prefixed QDEV loopback messages. No public listener.
+//! Length-prefixed QDEV messages. The node's loopback port takes every
+//! command; its optional public port takes only read, relay and share commands.
 use std::{
     io::{ErrorKind, Read, Result, Write},
-    net::{Ipv4Addr, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
     time::Duration,
 };
+/// Where to send a request: a bare port means this machine, or HOST:PORT.
+pub trait Target {
+    fn addr(&self) -> Result<SocketAddr>;
+}
+impl Target for u16 {
+    fn addr(&self) -> Result<SocketAddr> {
+        Ok((Ipv4Addr::LOCALHOST, *self).into())
+    }
+}
+impl Target for &str {
+    fn addr(&self) -> Result<SocketAddr> {
+        if let Ok(port) = self.parse::<u16>() {
+            return port.addr();
+        }
+        self.to_socket_addrs()?
+            .next()
+            .ok_or_else(|| ErrorKind::AddrNotAvailable.into())
+    }
+}
+impl Target for &String {
+    fn addr(&self) -> Result<SocketAddr> {
+        self.as_str().addr()
+    }
+}
 const LIMIT: usize = 65536;
 pub fn read(mut stream: impl Read) -> Result<String> {
     let mut head = [0; 8];
@@ -28,12 +53,9 @@ pub fn setup(stream: &TcpStream) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(20)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))
 }
-pub fn rpc(port: u16, cmd: &str) -> std::result::Result<String, String> {
+pub fn rpc(target: impl Target, cmd: &str) -> std::result::Result<String, String> {
     let go = || -> Result<String> {
-        let mut s = TcpStream::connect_timeout(
-            &(Ipv4Addr::LOCALHOST, port).into(),
-            Duration::from_secs(2),
-        )?;
+        let mut s = TcpStream::connect_timeout(&target.addr()?, Duration::from_secs(5))?;
         setup(&s)?;
         send(&mut s, cmd)?;
         read(s)

@@ -11,9 +11,9 @@ use std::{
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().collect();
     if !(4..=5).contains(&args.len()) {
-        return Err("frostweaver PORT LOCK COUNT [PAYMENT_FILE]".into());
+        return Err("frostweaver [HOST:]PORT LOCK COUNT|--share [PAYMENT_FILE]".into());
     }
-    let port = args[1].parse()?;
+    let port = args[1].as_str();
     if args[3] == "--share" && args.len() == 4 {
         let owner = parse_hash(&args[2])?;
         let status = rpc(port, "status")?;
@@ -67,7 +67,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("template mismatch".into());
         }
         if qoin_consensus::phased(net) {
-            let result = phase::run(port, b, &mut w, rest, |tick| {
+            let local: u16 = port
+                .parse()
+                .map_err(|_| "block rounds use this machine's node port; only --share works with HOST:PORT")?;
+            let result = phase::run(local, b, &mut w, rest, |tick| {
                 match tick {
                     phase::Tick::Phase(seed, second, sec, solved) if sec % 15 == 0 => println!(
                         "Part {} {}s / 150s | wave={} solved={}",

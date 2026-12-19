@@ -6,12 +6,12 @@ frost-qore is the home of the one FrostQoin chain. `main` starts as an unchanged
 
 | Piece | Where | State |
 |---|---|---|
-| FrostQore node | `crates/qoin-node` | Runs QDEV, QTST, QOIN-RC (verify only) and, new here, OM-REHEARSAL. Loopback RPC only. No public peer-to-peer transport yet. |
+| FrostQore node | `crates/qoin-node` | Runs QDEV, QTST, QOIN-RC (verify only) and OM-REHEARSAL. Full control on loopback. Optional public port for reads, block relay and shares, and peer following (see below). |
 | Consensus | `crates/qoin-consensus` | Blocks, spends, `.qoin.me` names, shared 80/20 coinbase over a 12-track window, 60-block maturity. |
 | Primitives | `crates/qoin-primitives` | WAVEnote V2 money (`monetary::mainnet`), ASERT 300 s / 172 800 s, 1025-entry quarter-wave LUT, Tape B, QLC4 49-byte recipe, OM.WAV anchor. |
 | Proof of work | `crates/qoin-pow`, `vendor/RandomX-2.0.1` | RandomX v2, light and full mode. |
 | Crypto | `crates/qoin-crypto` | ML-DSA-65 (0x0101) active; SLH-DSA 0x0102/0x0103 adapters; lock = SHA3-256("QOIN_LOCK_V2" ‖ suite ‖ key). |
-| Qoin.me wallet | `apps/qoinlocker`, `crates/qoin-wallet`, `android/` | Desktop/CLI: create, back up, restore, balance, sign spends, register names. Android: creates and recovers a wallet ID only, no balance or send yet. |
+| Qoin.me wallet | `apps/qoinlocker`, `crates/qoin-wallet`, `android/` | Desktop/CLI: create, back up, restore, balance, sign spends, register names; takes `HOST:PORT`. Android: creates and recovers a wallet and checks its balance on a node you name. No send on Android yet. |
 | FrostWeaver miner | `apps/frostweaver` | CLI and desktop. Part A / Part B rounds, partial-work shares (`--share`). The desktop tab still only connects to QDEV and QTST. |
 | IceLynx observer | `apps/icelynx` | Verifies and lists the chain. New here: replays OM-SHARED and OM-REHEARSAL, with per-block shares and reward split. Read-only on shared networks. |
 
@@ -22,6 +22,17 @@ frost-qore is the home of the one FrostQoin chain. `main` starts as an unchanged
 3. **Tape B record (review blocker 3).** Record version 1 hashed only the first second, which is the shared 40 Hz sync, so the PCM digest was the same for every seed. Version 2 binds the Part A and Part B digests of the full five minutes. Tape B is not consensus data, so no network id changes. Old tape values will differ after upgrade.
 4. **One reward schedule (review blocker 5).** Owner's pick: 13.37013370 over 73 epochs on every network, cap 33,000,000.08241991. QTST moves to v5 with a new network id; v4 data is retired and refused.
 5. **IceLynx** for the shared networks, and **FrostWeaver `--share`** for any shared network.
+
+## Public port and peers
+
+Two optional settings on `qoin-node`, both refused on QTST and QOIN-RC:
+
+- `QOIN_PUBLIC_ADDR=0.0.0.0:47101` opens a second port that answers only `status get tape balance coins resolve handle qlc reveal share-job share submit`. Mining rounds (`template`, `seal`, `finish`) stay on loopback. At most 16 public connections at once. Blocks and shares sent here get the same validation as local ones.
+- `QOIN_PEERS=host:port,host:port` makes the node look at each peer's public port every 20 seconds and pull its blocks when the peer's chain has more work.
+
+`icelynx`, `qoinlocker balance/coins/resolve` and `frostweaver ... --share` accept `HOST:PORT` in place of a port. Full block rounds still use the local port.
+
+Not here yet: peer discovery, encryption or authentication on the public port, rate limits beyond the connection cap, and opening a firewall port on the server. The deploy workflow still runs the node on loopback only.
 
 ## Still open, needs the owner
 
@@ -39,3 +50,9 @@ These were described but no formula or source survives. Nothing here invents the
 - Graysend, stealth addresses, the PFS/ratchet transcript, and the September Frostchain v2 specification.
 
 Nothing here launches mainnet, creates a genesis for OM or QOIN, or opens a public service.
+
+## Phones and see.finux.tech
+
+- **Qoin.me APK** (Check balance) and **QoinWeaver APK** (share miner) are built by the `android-apks` CI job and uploaded as the `frostqoin-android-apks` artifact. Each build has its own signing key, so Android will refuse to update over an earlier install: back up the wallet (.qme) before uninstalling.
+- Both apps need a node with a public port on a shared-reward network. `deploy/frost-qore-rehearsal.service` runs OM-REHEARSAL with public port 47101 next to the existing QOIN-RC node. Not installed by the deploy workflow.
+- `deploy/icelynx-web.service` runs `icelynx --http 127.0.0.1:8088 35534`; a Cloudflare Tunnel would publish it as see.finux.tech. Not installed or published yet.

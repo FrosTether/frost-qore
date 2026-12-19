@@ -1,0 +1,19 @@
+[Unit]
+Description=IceLynx web view (read-only) for see.finux.tech
+After=network.target frost-qore-rehearsal.service
+
+[Service]
+DynamicUser=yes
+User=icelynx-web
+# Serves on loopback only; a Cloudflare Tunnel publishes it as see.finux.tech.
+ExecStart=/opt/frost-qore/icelynx --http 127.0.0.1:8088 35534
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
