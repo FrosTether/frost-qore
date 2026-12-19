@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Root helper for the FrostQoin self-hosted runner.
+# Install once, as root, from a checkout you trust:
+#   install -o root -g root -m 755 deploy/frost-qore-deploy /usr/local/sbin/frost-qore-deploy
+# The runner may call only this script through sudo. It swaps the qoin-node and
+# icelynx binaries, restarts frost-qore and reports status. It never installs or
+# edits a unit file, so a workflow cannot change who the node runs as.
+set -euo pipefail
+umask 022
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+svc=frost-qore
+opt=/opt/frost-qore
+lynx=/usr/local/bin/icelynx
+port=35533
+tmp=
+
+die() { echo "frost-qore-deploy: $*" >&2; exit 1; }
+[[ $EUID -eq 0 ]] || die "run with sudo"
+systemctl cat "$svc" >/dev/null 2>&1 || die "install the $svc unit first (deploy/FROSTQOIN-RUNNER.md)"
+
+check() {
+  # The node answers only on loopback; icelynx replays and verifies the chain.
+  local out
+  for _ in $(seq 1 60); do
+    if [[ -x $lynx ]] && out=$("$lynx" "$port" 2>/dev/null) && [[ -n $out ]]; then
+      echo "node ok: $out"
+      return 0
+    fi
+    systemctl is-failed --quiet "$svc" && break
+    sleep 1
+  done
+  echo "node did not answer on 127.0.0.1:$port" >&2
+  journalctl -u "$svc" -n 30 --no-pager >&2 || true
+  return 1
+}
+
+restart() {
+  systemctl restart "$svc"
+  check
+}
+
+rollback() {
+  [[ -f $opt/qoin-node.prev ]] || die "no previous build to go back to"
+  cp -p "$opt/qoin-node.prev" "$opt/qoin-node.new" && mv -f "$opt/qoin-node.new" "$opt/qoin-node"
+  if [[ -f $opt/icelynx.prev ]]; then
+    cp -p "$opt/icelynx.prev" "$lynx.new" && mv -f "$lynx.new" "$lynx"
+  fi
+  restart
+}
+
+install_from() {
+  local src=$1 uid=${SUDO_UID:-} f
+  [[ -n $uid ]] || die "install must be called through sudo"
+  [[ -d $src && ! -L $src ]] || die "not a directory: $src"
+  tmp=$(mktemp -d)
+  trap 'rm -rf -- "${tmp:-}"' EXIT
+  for f in qoin-node icelynx SHA256SUMS; do
+    [[ -f $src/$f && ! -L $src/$f ]] || die "missing $f"
+    [[ $(stat -c %u "$src/$f") == "$uid" ]] || die "$f is not owned by the runner user"
+    cp -- "$src/$f" "$tmp/$f"
+  done
+  (cd "$tmp" && sha256sum --quiet --strict -c SHA256SUMS) || die "checksum mismatch"
+  chmod 755 "$tmp/qoin-node" "$tmp/icelynx"
+  "$tmp/qoin-node" --qtst-id >/dev/null || die "new qoin-node does not run here"
+
+  mkdir -p "$opt"
+  [[ -f $opt/qoin-node ]] && cp -p "$opt/qoin-node" "$opt/qoin-node.prev"
+  [[ -f $lynx ]] && cp -p "$lynx" "$opt/icelynx.prev"
+  install -o root -g root -m 755 "$tmp/qoin-node" "$opt/qoin-node.new"
+  mv -f "$opt/qoin-node.new" "$opt/qoin-node"
+  install -o root -g root -m 755 "$tmp/icelynx" "$lynx.new"
+  mv -f "$lynx.new" "$lynx"
+  echo "installed:"; (cd "$tmp" && cat SHA256SUMS)
+
+  if ! restart; then
+    if [[ -f $opt/qoin-node.prev ]]; then
+      echo "new build did not come up, going back to the previous one" >&2
+      rollback || true
+    fi
+    exit 1
+  fi
+}
+
+case "${1:-}" in
+  install)  [[ $# -eq 2 ]] || die "usage: install DIR"; install_from "$2" ;;
+  restart)  restart ;;
+  rollback) rollback ;;
+  status)   systemctl --no-pager --lines=0 status "$svc" || true; check ;;
+  *) die "usage: frost-qore-deploy install DIR | restart | rollback | status" ;;
+esac
