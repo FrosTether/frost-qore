@@ -83,7 +83,7 @@ fn six_asert() {
 }
 #[test]
 fn issuance() {
-    assert_eq!(display(block_subsidy_atoms(0)), "13.37082420");
+    assert_eq!(display(block_subsidy_atoms(0)), "13.37013370");
     assert_eq!(display(MAX_SUPPLY_ATOMS), "33000000.08241991");
     let total: u64 = (0..=TERMINAL_HEIGHT).map(block_subsidy_atoms).sum();
     assert_eq!(total, MAX_SUPPLY_ATOMS);
@@ -91,8 +91,11 @@ fn issuance() {
         total - block_subsidy_atoms(0),
         MAX_SUPPLY_ATOMS - INITIAL_REWARD_ATOMS
     );
-    assert_eq!(block_subsidy_atoms(TERMINAL_HEIGHT - 1), 83_592);
-    assert_eq!(block_subsidy_atoms(TERMINAL_HEIGHT), 20_875);
+    assert_eq!(
+        block_subsidy_atoms(TERMINAL_HEIGHT - 1),
+        qoin_primitives::monetary::mainnet::EPOCH_REWARDS[72]
+    );
+    assert_eq!(block_subsidy_atoms(TERMINAL_HEIGHT), 11_098_978_495);
     assert_eq!(block_subsidy_atoms(TERMINAL_HEIGHT + 1), 0);
     assert_eq!(block_subsidy_atoms(u64::MAX), 0);
     assert!(!validate_outputs(0, 0, &[INITIAL_REWARD_ATOMS, 1]));

@@ -5,7 +5,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-network = hashlib.sha3_256(b"QOIN/QTST/v4/frostsync40/1337082420/1797465600/201fffff/300/172800/spend-window-3").digest()
+network = hashlib.sha3_256(b"QOIN/QTST/v5/frostsync40/1337013370/1797465600/201fffff/300/172800/spend-window-3").digest()
 folder = Path(sys.argv[1]) / "QTST" / network.hex()
 states = {network: (0, 0, 1797465600, 0)}
 targets = set()

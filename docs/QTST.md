@@ -2,7 +2,7 @@
 
 Use only disposable test credentials on a trusted Linux computer. Local ports accept unauthenticated requests. Both nodes run on this computer. No real funds, public peers or unattended mining.
 
-## QTST v4 round
+## QTST v5 round
 
 Start both loopback nodes with bash start.sh. Each node has one in-memory round. Node restart drops unfinished work. Each accepted block pays the scheduled subsidy plus validated fees. The first block follows exactly the same phases as later blocks.
 
@@ -20,13 +20,13 @@ IceLynx displays the accepted block and exports the exact deterministic WAV. On 
 
 ## Timing and limits
 
-Every noninitial header must follow its parent by at least 300 seconds. No future timestamp is accepted. ASERT still uses 300 s nominal spacing. Each validated block receives a persistent local timestamp shared between both loopback nodes. A child must satisfy the delay from the parent receipt. This depends on trusted local storage, the operating system and its clocks. Local RPC is unauthenticated. Use one trusted user only. QTST v4 is not a public consensus protocol.
+Every noninitial header must follow its parent by at least 300 seconds. No future timestamp is accepted. ASERT still uses 300 s nominal spacing. Each validated block receives a persistent local timestamp shared between both loopback nodes. A child must satisfy the delay from the parent receipt. This depends on trusted local storage, the operating system and its clocks. Local RPC is unauthenticated. Use one trusted user only. QTST v5 is not a public consensus protocol.
 
 ## Rules
  
 QTST also accepts one signed name registration in place of a payment. See [QOIN-ME.md](QOIN-ME.md). Upgrade both nodes together.
 
-* Fixed zero-issuance parent ID 179d43169a648a9bf4780f2eeccc3cec082b249e23c347e35bc74f387c335a07. Each run mines its own height zero. This is a network identifier, not a shared mined genesis. QTST uses its own header magic and network seed, the existing QDEV loopback frame and the existing emission rules. Minimum timestamp 1797465600 UTC. The time of the first mined block anchors that history.
+* Fixed zero-issuance parent ID 6734032ba93a362e5096ed46eeea6fe90bf02e30fe8b12f443d9aca692c3a530. Each run mines its own height zero. This is a network identifier, not a shared mined genesis. QTST uses its own header magic and network seed, the existing QDEV loopback frame and the single 13.37013370 emission schedule (v4 used 13.37082420 and is retired). Minimum timestamp 1797465600 UTC. The time of the first mined block anchors that history.
 * Heights zero and one use 0x201fffff. For candidate height h >= 2, ASERT uses the parent time minus height-zero time and h−1 expected intervals of 300 seconds with a 172800-second half-life. Clamp to 2^224 through 0x7fffff shifted left 232 bits. Encode the positive target as a canonical byte count and 23-bit mantissa rounded down. Nodes independently check the exact encoding, proof and cumulative sum of floor(2^256 / (target+1)). Lower tip ID breaks ties.
 * QTST adds a 32-byte anchor immediately after the suite, for a 5,375-byte payment. Sign SHA3-256(QTST_TX_V1 || anchor || network || suite || input || recipient || amount || fee || public key) using the existing ML-DSA-65 context. The anchor must be one of the last three parent IDs on the candidate history. A payment signed at height H can enter H+1 through H+3. If H is orphaned the payment cannot enter that replacement history unless the anchor returns. Competing descendants sharing the anchor can still include the same transaction. Expiry depends on chain height, never wall time. No secret is derived from public block data. The wallet key and backup remain stable. A compromised key can still create fresh signatures.
 * Lab limits remain 512 stored blocks per node including siblings, one payment per block, automatic local relay and full local replay. No throughput guarantee, timestamp adversary evaluation, independent crypto audit, authenticated remote networking or public activation.

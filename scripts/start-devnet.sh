@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 export PATH="$root/target/release:$root/bin:$PATH"
 mode=${QOIN_NETWORK:-QTST}
 [[ "$mode" == QDEV || "$mode" == QTST ]] || { echo 'Choose QDEV or QTST'; exit 1; }
-dir=${1:-"${XDG_DATA_HOME:-$HOME/.local/share}/finux-qoin/$mode-v4"}
+dir=${1:-"${XDG_DATA_HOME:-$HOME/.local/share}/finux-qoin/$mode-v5"}
 mkdir -p "$dir"
 exec 9>>"$dir/.session.lock"
 flock -n 9 || { echo 'Data directory already in use'; exit 1; }

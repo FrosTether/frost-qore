@@ -10,7 +10,7 @@ def digest(*items):
         h.update(item)
     return h.digest()
 
-net = digest(b"QOIN/QTST/v4/frostsync40/1337082420/1797465600/201fffff/300/172800/spend-window-3")
+net = digest(b"QOIN/QTST/v5/frostsync40/1337013370/1797465600/201fffff/300/172800/spend-window-3")
 block = Path(sys.argv[1]).read_bytes()
 if len(block) not in (176,5551) or block[:4] != b"QTST":
     raise ValueError("expected QTST v4 block")

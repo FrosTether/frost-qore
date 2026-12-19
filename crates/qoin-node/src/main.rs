@@ -440,6 +440,7 @@ fn main() -> R<()> {
     };
     if hex::encode(net) == "697ed0accee7bee445b93e14899a0880b38792984b73baca61896a73eab2c284"
         || hex::encode(net) == "de78d243c1ca90761b54f63db1670cabdddcf0efbf08f37e2d954adec3879a27"
+        || hex::encode(net) == "179d43169a648a9bf4780f2eeccc3cec082b249e23c347e35bc74f387c335a07"
     {
         return Err("retired QTST network".into());
     }
@@ -632,9 +633,9 @@ fn reward_spacing_and_restart() -> R<()> {
             .to_string(),
         "QTST reward clock locked"
     );
-    assert_eq!(c.state().issued, 1337082420);
+    assert_eq!(c.state().issued, 1337013370);
     c.ingest_at(next, true, start + 300)?;
-    assert_eq!(c.state().issued, 2674164840);
+    assert_eq!(c.state().issued, 2674026740);
     fs::remove_dir_all(d)?;
     Ok(())
 }
@@ -819,7 +820,7 @@ fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
         "future timestamp"
     );
     fresh.ingest_at(next, true, time + 900)?;
-    assert_eq!(fresh.state().issued, issued + 1_337_082_420);
+    assert_eq!(fresh.state().issued, issued + 1_337_013_370);
     // A forged early receipt is still refused on reload.
     fs::write(fresh.receipt(&n.h.block_id()), (time + 1).to_string())?;
     let mut forged = chain(&new);

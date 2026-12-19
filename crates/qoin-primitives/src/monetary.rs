@@ -1,12 +1,15 @@
 pub const ATOMS_PER_QOIN: u64 = 100_000_000;
 pub const MAX_SUPPLY_ATOMS: u64 = 3_300_000_008_241_991;
-pub const INITIAL_REWARD_ATOMS: u64 = 1_337_082_420;
+// One schedule for every network (owner's choice, Dec 19 2026): the
+// WAVEnote V2 values in `mainnet` below. The old development schedule
+// (13.37082420 over 36 epochs) is retired.
+pub const INITIAL_REWARD_ATOMS: u64 = 1_337_013_370;
 pub const EPOCH_BLOCKS: u64 = 596_364;
 pub const DECAY_NUM: u128 = 758_379;
 pub const DECAY_DEN: u128 = 1_000_000;
-pub const ACTIVE_EPOCHS: usize = 36;
-pub const TERMINAL_HEIGHT: u64 = 21_434_432;
-pub const TERMINAL_DUST_ATOMS: u64 = 20_875;
+pub const ACTIVE_EPOCHS: usize = 73;
+pub const TERMINAL_HEIGHT: u64 = 43_534_572;
+pub const TERMINAL_DUST_ATOMS: u64 = 11_098_978_495;
 pub const COINBASE_MATURITY: u64 = 60;
 
 pub const EPOCH_REWARDS: [u64; ACTIVE_EPOCHS] = {
@@ -56,8 +59,8 @@ pub fn display(atoms: u64) -> String {
     format!("{}.{:08}", atoms / ATOMS_PER_QOIN, atoms % ATOMS_PER_QOIN)
 }
 
-/// Locked QOIN mainnet monetary parameters. The historical development schedule
-/// above is intentionally unchanged. This module does not select a network or
+/// Locked QOIN mainnet monetary parameters. The schedule above now uses the
+/// same values. This module does not select a network or
 /// authorize a genesis block: node validation must also verify PoW and identity.
 pub mod mainnet {
     pub const INITIAL_REWARD_ATOMS: u64 = 1_337_013_370;
@@ -125,6 +128,13 @@ pub mod mainnet {
         (issued <= MAX_SUPPLY_ATOMS).then_some(issued)
     }
 
+    const _: () = {
+        assert!(INITIAL_REWARD_ATOMS == super::INITIAL_REWARD_ATOMS);
+        assert!(TERMINAL_HEIGHT == super::TERMINAL_HEIGHT);
+        assert!(TERMINAL_DUST_ATOMS == super::TERMINAL_DUST_ATOMS);
+        assert!(ACTIVE_EPOCHS == super::ACTIVE_EPOCHS);
+    };
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -140,7 +150,7 @@ pub mod mainnet {
             assert_eq!(issued_after_coinbase(0, 0, 1_337_133_700, 0), None);
             assert_eq!(issued_after_coinbase(0, 0, INITIAL_REWARD_ATOMS, 1), None);
             assert_eq!(issued_after_coinbase(0, 1, INITIAL_REWARD_ATOMS, 0), None);
-            assert_eq!(super::super::block_subsidy_atoms(0), 1_337_082_420);
+            assert_eq!(super::super::block_subsidy_atoms(0), 1_337_013_370);
         }
 
         #[test]
