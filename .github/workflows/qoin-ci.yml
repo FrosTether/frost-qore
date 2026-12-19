@@ -94,6 +94,8 @@ jobs:
   android-apks:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Build Qoin.me and QoinWeaver APKs (arm64)
@@ -134,3 +136,13 @@ jobs:
           name: frostqoin-android-apks
           path: dist/apk/
           if-no-files-found: error
+      - name: Publish to the android-preview release for direct download
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          gh release view android-preview >/dev/null 2>&1 || \
+            gh release create android-preview --prerelease --target "$SHA" --title "FrostQoin Android preview" \
+              --notes "Latest Qoin.me and QoinWeaver builds for arm64 phones. Replaced on every build."
+          gh release upload android-preview dist/apk/QoinMe.apk dist/apk/QoinWeaver.apk dist/apk/SHA256SUMS --clobber
