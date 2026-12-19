@@ -41,8 +41,10 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", dest.display());
     println!("cargo:rustc-link-lib=static=randomx");
     if android {
-        println!("cargo:rustc-link-lib=static=c++_static");
-        println!("cargo:rustc-link-lib=static=c++abi");
+        // The NDK's C++ runtime lives in the sysroot that the NDK clang linker
+        // already searches; let the final link pull it in.
+        println!("cargo:rustc-link-lib=c++_static");
+        println!("cargo:rustc-link-lib=c++abi");
     } else {
         println!("cargo:rustc-link-lib=stdc++");
     }
