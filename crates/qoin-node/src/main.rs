@@ -7,9 +7,14 @@ use std::{
     env,
     fs::{self, File},
     io::{Read, Write},
-    net::{Ipv4Addr, TcpListener},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     path::PathBuf,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 const LIMIT: usize = 512;
@@ -507,17 +512,153 @@ fn main() -> R<()> {
         server.local_addr()?,
         chain.request("status")?
     );
-    for incoming in server.incoming() {
-        let Ok(mut stream) = incoming else { continue };
-        if setup(&stream).is_err() {
+    let (jobs, inbox) = mpsc::channel::<Job>();
+    let public = env::var("QOIN_PUBLIC_ADDR").ok().filter(|s| !s.is_empty());
+    let peers: Vec<String> = env::var("QOIN_PEERS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if (public.is_some() || !peers.is_empty()) && !open_network(net) {
+        return Err("QTST and QOIN-RC stay loopback only: no public port or peers".into());
+    }
+    if let Some(addr) = public {
+        let listener = TcpListener::bind(&addr)?;
+        println!("public {} (read, relay and shares only)", listener.local_addr()?);
+        let jobs = jobs.clone();
+        thread::spawn(move || serve_public(listener, jobs));
+    }
+    if !peers.is_empty() {
+        let jobs = jobs.clone();
+        thread::spawn(move || follow(peers, jobs));
+    }
+    {
+        let jobs = jobs.clone();
+        thread::spawn(move || serve_loopback(server, jobs));
+    }
+    drop(jobs);
+    // The chain, and its RandomX worker, stay on this thread. Listeners and the
+    // peer follower only pass request lines in and responses out.
+    for job in inbox {
+        let response = if job.public && !public_command(&job.line) {
+            "ERR not available on the public port".to_owned()
+        } else {
+            chain.request(&job.line).unwrap_or_else(|e| format!("ERR {e}"))
+        };
+        if response.starts_with("accepted") || (!job.public && response.starts_with("ERR")) {
+            println!("{response}")
+        }
+        let _ = job.reply.send(response);
+    }
+    Ok(())
+}
+
+struct Job {
+    line: String,
+    public: bool,
+    reply: mpsc::Sender<String>,
+}
+
+/// Commands a stranger may send. Mining rounds (template, seal, finish) and
+/// everything that touches local state other than validated relay stay on
+/// the loopback port.
+const PUBLIC: &[&str] = &[
+    "status", "get", "tape", "balance", "coins", "resolve", "handle", "qlc", "reveal",
+    "share-job", "share", "submit",
+];
+const PUBLIC_CONNECTIONS: usize = 16;
+
+fn public_command(line: &str) -> bool {
+    line.split_ascii_whitespace()
+        .next()
+        .is_some_and(|c| PUBLIC.contains(&c))
+}
+
+/// Networks that may open a public port or follow peers.
+fn open_network(net: Hash) -> bool {
+    net != qtst() && net != mainnet_id()
+}
+
+fn ask(jobs: &mpsc::Sender<Job>, line: String, public: bool) -> Option<String> {
+    let (reply, answer) = mpsc::channel();
+    jobs.send(Job { line, public, reply }).ok()?;
+    answer.recv_timeout(Duration::from_secs(60)).ok()
+}
+
+fn answer(mut stream: TcpStream, jobs: &mpsc::Sender<Job>, public: bool) {
+    if setup(&stream).is_err() {
+        return;
+    }
+    if let Ok(line) = read(&mut stream) {
+        let response = ask(jobs, line, public).unwrap_or_else(|| "ERR node busy".into());
+        let _ = send(stream, &response);
+    }
+}
+
+fn serve_loopback(server: TcpListener, jobs: mpsc::Sender<Job>) {
+    for stream in server.incoming().flatten() {
+        answer(stream, &jobs, false);
+    }
+}
+
+fn serve_public(server: TcpListener, jobs: mpsc::Sender<Job>) {
+    let open = Arc::new(AtomicUsize::new(0));
+    for stream in server.incoming().flatten() {
+        if open.fetch_add(1, Ordering::SeqCst) >= PUBLIC_CONNECTIONS {
+            open.fetch_sub(1, Ordering::SeqCst);
             continue;
         }
-        if let Ok(line) = read(&mut stream) {
-            let response = chain.request(&line).unwrap_or_else(|e| format!("ERR {e}"));
-            if response.starts_with("accepted") || response.starts_with("ERR") {
-                println!("{response}")
+        let (jobs, open) = (jobs.clone(), open.clone());
+        thread::spawn(move || {
+            answer(stream, &jobs, true);
+            open.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+/// Pull blocks from peers whose best chain has more work than ours. Every
+/// block goes through the same validation as a local submit.
+fn follow(peers: Vec<String>, jobs: mpsc::Sender<Job>) {
+    loop {
+        for peer in &peers {
+            if let Err(e) = pull(peer, &jobs) {
+                println!("peer {peer}: {e}");
             }
-            let _ = send(stream, &response);
+        }
+        thread::sleep(Duration::from_secs(20));
+    }
+}
+
+fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
+    let ours = ask(jobs, "status".into(), false).ok_or("node busy")?;
+    let theirs = qoin_p2p::rpc(peer, "status")?;
+    let (o, t): (Vec<_>, Vec<_>) = (
+        ours.split_whitespace().collect(),
+        theirs.split_whitespace().collect(),
+    );
+    if o.len() != 7 || t.len() != 7 || o[1] != t[1] {
+        return Err("different network".into());
+    }
+    let work = |f: &[&str]| f[5].parse::<u64>().map_err(|_| "bad status".to_string());
+    if work(&t)? <= work(&o)? {
+        return Ok(());
+    }
+    let height: u64 = t[2].parse().map_err(|_| "bad status")?;
+    if height > LIMIT as u64 {
+        return Err("peer outside the bounded run".into());
+    }
+    for n in 0..height {
+        let block = qoin_p2p::rpc(peer, &format!("get {n}"))?;
+        if block.len() > 2 * 5551 || !block.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("bad block from peer".into());
+        }
+        let result = ask(jobs, format!("submit {block}"), false).ok_or("node busy")?;
+        if let Some(e) = result.strip_prefix("ERR ") {
+            if e != "duplicate block" {
+                return Err(format!("height {n}: {e}"));
+            }
         }
     }
     Ok(())

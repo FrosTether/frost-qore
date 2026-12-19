@@ -5,9 +5,9 @@ use std::env;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<_> = env::args().collect();
     if a.len() < 2 {
-        return Err("icelynx PORT [HEIGHT | sync DEST_PORT]".into());
+        return Err("icelynx [HOST:]PORT [HEIGHT | sync DEST_PORT]".into());
     }
-    let port = a[1].parse()?;
+    let port = a[1].as_str();
     let status = rpc(port, "status")?;
     let fields: Vec<_> = status.split_whitespace().collect();
     if fields.len() != 7
@@ -65,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if a[2] == "sync" {
-        let other = a.get(3).ok_or("destination")?.parse()?;
+        let other = a.get(3).ok_or("destination")?.as_str();
         let target = rpc(other, "status")?;
         if target.split_whitespace().nth(1) != Some(fields[1]) {
             return Err("network mismatch".into());
@@ -128,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// the chain as one line per block: who sealed it, how many partial-work shares
 /// it carried and how the coinbase was split. Read-only: it never mines or relays.
 fn shared(
-    port: u16,
+    port: &str,
     a: &[String],
     fields: &[&str],
     net: qoin_primitives::Hash,

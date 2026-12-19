@@ -37,11 +37,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
  ["resolve",port,name]=>{
  qoin_consensus::name_code(name)?;
- println!("{}",rpc(port.parse()?,&format!("resolve {name}"))?);
+ println!("{}",rpc(*port,&format!("resolve {name}"))?);
  }
  ["register",port,path,name,out]=>{
  qoin_consensus::name_code(name)?;
- let status=rpc(port.parse()?,"status")?;
+ let status=rpc(*port,"status")?;
  let f:Vec<_>=status.split_whitespace().collect();
  if f.len()!=7 || !matches!(f[0],"QTST"|"QDEV"){return Err("unsupported node status".into())}
  let net=parse_hash(f[1])?;
@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  }
  ["backup-name",port,path,name,out]=>{
  let code=qoin_consensus::name_code(name)?;
- let owner=parse_hash(&rpc(port.parse()?,&format!("resolve {name}"))?)?;
+ let owner=parse_hash(&rpc(*port,&format!("resolve {name}"))?)?;
  qoin_wallet::backup_named(Path::new(path),Path::new(out),password()?.as_bytes(),owner,code)?;
  println!("Verified {name} {}",hex::encode(owner));
  }
@@ -65,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  ["new",path]=>println!("{}",hex::encode(new(Path::new(path),password()?.as_bytes())?)),
  ["address",path]=>println!("{}",hex::encode(address(&unlock(Path::new(path),password()?.as_bytes())?)?)),
  ["restore"|"backup",src,dst]=>println!("{}",hex::encode(restore(Path::new(src),Path::new(dst),password()?.as_bytes())?)),
- [cmd @ ("balance"|"coins"),port,owner]=>println!("{}",rpc(port.parse()?,&format!("{cmd} {owner}"))?),
+ [cmd @ ("balance"|"coins"),port,owner]=>println!("{}",rpc(*port,&format!("{cmd} {owner}"))?),
  ["sign-qtst",path,tip,input,to,amount,fee,out]=>{
  let sk=unlock(Path::new(path),password()?.as_bytes())?;
  let t=Payment::window(parse_hash(tip)?,&sk,parse_hash(input)?,parse_hash(to)?,amount.parse()?,fee.parse()?)?;
