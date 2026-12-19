@@ -1,6 +1,8 @@
 package dev.finux.qoin.weaver;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -13,21 +15,32 @@ import android.widget.*;
 import dev.finux.qoin.Node;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * QoinWeaver: mines partial-work shares for a FrostQore node on a shared-reward
  * network. It runs the frostweaver share miner (bundled as a native binary)
  * while the app is open, and pays shares to the public lock the user enters.
+ * No key, password or login is needed: the payout is the public lock only, as
+ * a bare 64-hex lock or the "QME1:M:1337:<lock>" identifier Qoin.me copies.
  */
 public final class MainActivity extends Activity {
     private static final int FG = 0xfff2f7fb, DIM = 0xffafc3cf, CYAN = 0xff00e5ff, ORANGE = 0xffff6d00, PANEL = 0xff080b10;
     private EditText node, lock;
     private TextView status, log;
-    private Button toggle;
+    private Button toggle, paste;
     private volatile boolean running;
     private volatile Process current;
     private Thread worker;
     private int found;
+    private static final Pattern LOCK = Pattern.compile("^(?:qme1:[a-z]+:[0-9]+:)?([0-9a-f]{64})$");
+
+    /** The 64-hex public lock in a pasted payout, or null. Accepts Qoin.me's copied identifier. */
+    static String payoutLock(String raw) {
+        Matcher m = LOCK.matcher(raw.replaceAll("\\s+", "").toLowerCase());
+        return m.matches() ? m.group(1) : null;
+    }
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -48,9 +61,15 @@ public final class MainActivity extends Activity {
         text(page, "Mines partial-work shares for FrostQoin. Shares from the last 12 blocks split 80% of each block reward; the miner who seals a block adds 20%.", 15, DIM);
         label(page, "NODE   /   HOST:PORT");
         node = field(page, prefs.getString("node", ""), "node.example.com:47101", InputType.TYPE_TEXT_VARIATION_URI);
-        label(page, "PAYOUT   /   YOUR QOIN.ME PUBLIC LOCK");
-        lock = field(page, prefs.getString("lock", ""), "64 hex characters from Qoin.me", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        label(page, "PAYOUT   /   YOUR QOIN.ME PUBLIC IDENTIFIER");
+        lock = field(page, prefs.getString("lock", ""), "QME1:M:1337:… or 64-hex lock", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         lock.setTypeface(Typeface.MONOSPACE);
+        text(page, "In Qoin.me tap Copy public identifier, then Paste below. This is public: QoinWeaver never needs your passphrase, backup or any private key.", 13, DIM);
+        paste = new Button(this);
+        paste.setAllCaps(false);
+        paste.setText("Paste from Qoin.me");
+        paste.setOnClickListener(v -> pasteLock());
+        page.addView(paste);
         toggle = new Button(this);
         toggle.setAllCaps(false);
         toggle.setTextSize(17);
@@ -68,8 +87,9 @@ public final class MainActivity extends Activity {
 
     private void start() {
         final String target = node.getText().toString().trim();
-        final String payout = lock.getText().toString().trim().toLowerCase();
-        if (!payout.matches("[0-9a-f]{64}")) { status.setText("Enter the 64-character public lock from Qoin.me."); return; }
+        final String payout = payoutLock(lock.getText().toString());
+        if (payout == null) { status.setText("Paste the public identifier from Qoin.me (Copy public identifier). No passphrase or private key is needed."); return; }
+        lock.setText(payout);
         if (target.isEmpty()) { status.setText("Enter the node as HOST:PORT."); return; }
         getSharedPreferences("weaver", MODE_PRIVATE).edit().putString("node", target).putString("lock", payout).apply();
         final File bin = new File(getApplicationInfo().nativeLibraryDir, "libfrostweaver.so");
@@ -147,6 +167,16 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void pasteLock() {
+        ClipboardManager cm = getSystemService(ClipboardManager.class);
+        ClipData clip = cm == null ? null : cm.getPrimaryClip();
+        CharSequence t = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).coerceToText(this) : null;
+        String found = t == null ? null : payoutLock(t.toString());
+        if (found == null) { status.setText("The clipboard has no Qoin.me identifier. In Qoin.me tap Copy public identifier first."); return; }
+        lock.setText(found);
+        status.setText("Payout set from Qoin.me.");
+    }
+
     private static void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException ignored) {} }
 
     private void paint() {
@@ -159,6 +189,7 @@ public final class MainActivity extends Activity {
         toggle.setBackground(g);
         node.setEnabled(!running);
         lock.setEnabled(!running);
+        paste.setEnabled(!running);
     }
 
     private TextView text(LinearLayout page, String s, int size, int color) {
