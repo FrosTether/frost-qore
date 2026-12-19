@@ -1,0 +1,22 @@
+[Unit]
+Description=FrostQoin OM-REHEARSAL node (zero value) with a public port for QoinWeaver and Qoin.me
+After=network.target
+
+[Service]
+DynamicUser=yes
+User=frost-qore-rehearsal
+StateDirectory=frost-qore-rehearsal
+# Loopback 35534 takes every command; 47101 answers only reads, block relay and shares.
+Environment=QOIN_PUBLIC_ADDR=0.0.0.0:47101
+ExecStart=/opt/frost-qore/qoin-node /var/lib/frost-qore-rehearsal 35534 OM-REHEARSAL
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

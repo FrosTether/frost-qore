@@ -50,3 +50,9 @@ These were described but no formula or source survives. Nothing here invents the
 - Graysend, stealth addresses, the PFS/ratchet transcript, and the September Frostchain v2 specification.
 
 Nothing here launches mainnet, creates a genesis for OM or QOIN, or opens a public service.
+
+## Phones and see.finux.tech
+
+- **Qoin.me APK** (Check balance) and **QoinWeaver APK** (share miner) are built by the `android-apks` CI job and uploaded as the `frostqoin-android-apks` artifact. Each build has its own signing key, so Android will refuse to update over an earlier install: back up the wallet (.qme) before uninstalling.
+- Both apps need a node with a public port on a shared-reward network. `deploy/frost-qore-rehearsal.service` runs OM-REHEARSAL with public port 47101 next to the existing QOIN-RC node. Not installed by the deploy workflow.
+- `deploy/icelynx-web.service` runs `icelynx --http 127.0.0.1:8088 35534`; a Cloudflare Tunnel would publish it as see.finux.tech. Not installed or published yet.
