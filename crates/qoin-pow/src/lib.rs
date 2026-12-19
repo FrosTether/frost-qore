@@ -116,7 +116,11 @@ impl Worker {
             .calculate(&[DOMAIN, &h.to_bytes()].concat()))
     }
     pub fn valid(&mut self, h: &TapeAHeader, network: &Hash) -> Result<bool, &'static str> {
-        let bound = if *network == qtst() || *network == qoin_primitives::mainnet_id() || *network == qoin_primitives::om::network() {
+        let bound = if *network == qtst()
+            || *network == qoin_primitives::mainnet_id()
+            || *network == qoin_primitives::om::network()
+            || *network == qoin_primitives::om::rehearsal_network()
+        {
             decode(h.compact_target_u64)
         } else {
             target(h.compact_target_u64)
@@ -127,7 +131,7 @@ impl Worker {
 }
 // Zero-issuance network anchor. The first rewarded block is height zero.
 pub fn qtst() -> Hash {
-    hash(&[b"QOIN/QTST/v4/frostsync40/1337082420/1797465600/201fffff/300/172800/spend-window-3"])
+    hash(&[b"QOIN/QTST/v5/frostsync40/1337013370/1797465600/201fffff/300/172800/spend-window-3"])
 }
 pub const START: u64 = 0x201fffff;
 pub const FLOOR: u64 = 0x1d010000; // 2^224, bounded private test difficulty

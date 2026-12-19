@@ -1,4 +1,10 @@
-# Frostnote Protocol
+# FrostQore
+
+The FrostQoin chain: node, FrostWeaver miner, Qoin.me wallet and IceLynx observer. See [the suite map](docs/FROSTQORE-SUITE.md) for what runs today and what is still open.
+
+Private rehearsal of the shared-reward rules: `qoin-node DATA_DIR PORT OM-REHEARSAL`, then `frostweaver PORT LOCK --share` and `icelynx PORT`. Zero value, loopback only.
+
+## Frostnote Protocol
 
 ## QOIN candidate setup
 
@@ -12,7 +18,7 @@ Run `cargo build --release --locked -p qoin-node -p qoinlocker -p icelynx -p fro
 
 **Finux QOIN is the first Frostnote reference implementation.** A candidate block determines a stereo sine wave. A digest of the first half of that waveform becomes part of the header miners solve. Anyone with the accepted block can reconstruct the full five-minute recording without downloading audio from the miner.
 
-This repository carries forward the WAVEnote QTST v4 development network. The v4 network and audio commitment domains are new; the header wire format is unchanged. Start with fresh test data. Test coins have no monetary value. Mainnet is disabled. Run only on a trusted local machine.
+This repository carries forward the WAVEnote QTST development network, now v5 with the single 13.37013370 schedule. The v4 network and audio commitment domains are new; the header wire format is unchanged. Start with fresh test data. Test coins have no monetary value. Mainnet is disabled. Run only on a trusted local machine.
 
 | Round | What happens | What a verifier can check |
 | --- | --- | --- |
@@ -23,7 +29,7 @@ This repository carries forward the WAVEnote QTST v4 development network. The v4
 
 FrostSync uses identical direct 40 Hz stereo PCM in the first and final four seconds. The body uses 4.00 Hz, 7.83 Hz, then a seed-selected 10.10 or 11.11 Hz binaural offset. The sync is not mint authority. Device witness audio, FrostTuner and FrostNoise are separate signed observations, not canonical block PCM.
 
-The initial subsidy is **13.37082420 QOIN**. The cap is **33,000,000.08241991 QOIN**. Coinbase maturity is 60 blocks. Playback is optional. Muting changes no bytes.
+The initial subsidy is **13.37013370 QOIN** on every network. The cap is **33,000,000.08241991 QOIN**. Coinbase maturity is 60 blocks. Playback is optional. Muting changes no bytes.
 
 ## Try the waveform without mining
 
@@ -58,9 +64,9 @@ Stop old nodes first. The launcher verifies packaged checksums when present and 
 1. Open QoinLocker. Create a test wallet or open an existing encrypted wallet by its full path. The new test ledger starts at zero. Old balances and name records do not migrate.
 2. Select FrostWeaver and Start mining, or use Register and mine in QoinLocker. Registration and payments each use a full mining round. One node accepts one active job. Starting a second job on that node replaces the pending challenge.
 3. Watch Part A write the waveform for 150 seconds. Part B then searches for a RandomX solution while generating another 150 seconds. An early solution remains pending until both phases finish. Stopping, restarting, losing the tip or failing to solve earns nothing. Restarting a job begins Part A again.
-4. After acceptance, IceLynx can export the five-minute WAV. Listening is optional. Start playback with the volume low. The desktop displays chain issuance separately from your available and immature wallet balances. The initial subsidy is 13.37082420 QOIN. Maturity remains 60 blocks.
+4. After acceptance, IceLynx can export the five-minute WAV. Listening is optional. Start playback with the volume low. The desktop displays chain issuance separately from your available and immature wallet balances. The initial subsidy is 13.37013370 QOIN. Maturity remains 60 blocks.
 
-QTST v4 is zero-value development software. The two local nodes share an admission clock directory. The launcher automatically relays blocks. The default data directory is ~/.local/share/finux-qoin/QTST-v4 unless XDG_DATA_HOME is set. Never import old block files. The local ports are unauthenticated. See docs/QTST.md for protocol limits and docs/QOIN-ME.md for names and backup.
+QTST v4 is zero-value development software. The two local nodes share an admission clock directory. The launcher automatically relays blocks. The default data directory is ~/.local/share/finux-qoin/QTST-v5 unless XDG_DATA_HOME is set. Never import old block files. The local ports are unauthenticated. See docs/QTST.md for protocol limits and docs/QOIN-ME.md for names and backup.
 
 ## Verification
 

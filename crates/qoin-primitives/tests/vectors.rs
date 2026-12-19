@@ -59,7 +59,7 @@ fn tape_b() {
     let (b, d) = record(&id, &[0; 32]);
     assert_eq!(
         hex::encode(d),
-        "00cf4efed7144c737da540285dff80db7e1d2c70a660c65991db072f874da50b"
+        "19a5afaf5d8cfde7552fb476b7ffd7d1f16b4c401f8f75c148921772b6f55ff8"
     );
     assert_eq!(validate_record(&b, &id, &[0; 32]), Some(d));
     assert!(validate_record(&b[..131], &id, &[0; 32]).is_none());
@@ -83,7 +83,7 @@ fn six_asert() {
 }
 #[test]
 fn issuance() {
-    assert_eq!(display(block_subsidy_atoms(0)), "13.37082420");
+    assert_eq!(display(block_subsidy_atoms(0)), "13.37013370");
     assert_eq!(display(MAX_SUPPLY_ATOMS), "33000000.08241991");
     let total: u64 = (0..=TERMINAL_HEIGHT).map(block_subsidy_atoms).sum();
     assert_eq!(total, MAX_SUPPLY_ATOMS);
@@ -91,8 +91,11 @@ fn issuance() {
         total - block_subsidy_atoms(0),
         MAX_SUPPLY_ATOMS - INITIAL_REWARD_ATOMS
     );
-    assert_eq!(block_subsidy_atoms(TERMINAL_HEIGHT - 1), 83_592);
-    assert_eq!(block_subsidy_atoms(TERMINAL_HEIGHT), 20_875);
+    assert_eq!(
+        block_subsidy_atoms(TERMINAL_HEIGHT - 1),
+        qoin_primitives::monetary::mainnet::EPOCH_REWARDS[72]
+    );
+    assert_eq!(block_subsidy_atoms(TERMINAL_HEIGHT), 11_098_978_495);
     assert_eq!(block_subsidy_atoms(TERMINAL_HEIGHT + 1), 0);
     assert_eq!(block_subsidy_atoms(u64::MAX), 0);
     assert!(!validate_outputs(0, 0, &[INITIAL_REWARD_ATOMS, 1]));
@@ -156,4 +159,24 @@ fn frostsynchronization_is_identical_and_not_the_identity() {
     assert_eq!(a.frequencies(4), (174_000_000_000, 178_000_000_000));
     assert_eq!(a.frequencies(77), (174_000_000_000, 181_830_000_000));
     assert_eq!(a.frequencies(150), (174_000_000_000, 184_100_000_000));
+}
+
+#[test]
+fn tape_b_record_depends_on_whole_waveform() {
+    use qoin_primitives::tape_b::{pcm_digest, write_pcm, RECORD_VERSION};
+    use sha3::{Digest, Sha3_256};
+    let (a, b) = ([1u8; 32], [2u8; 32]);
+    // The first second is pure 40 Hz sync and identical for every seed.
+    let first = |id: &[u8; 32]| {
+        let mut h = Sha3_256::new();
+        write_pcm(&mut h, id, 1).unwrap();
+        <[u8; 32]>::from(h.finalize())
+    };
+    assert_eq!(first(&a), first(&b));
+    assert_ne!(pcm_digest(&a), pcm_digest(&b));
+    let (ra, _) = record(&a, &[0; 32]);
+    let (rb, _) = record(&b, &[0; 32]);
+    assert_eq!(&ra[0..2], &RECORD_VERSION.to_le_bytes());
+    assert_ne!(ra[100..132], rb[100..132]);
+    assert_eq!(&ra[100..132], &pcm_digest(&a));
 }
