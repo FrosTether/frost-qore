@@ -35,7 +35,7 @@ Receiver
    microphone, and only while this screen is open.
 2. The phone decodes the frame, checks the signature and that the recipient
    is this wallet, and shows the amount and check code.
-3. The payment is shown as **SINEd · pending**. It turns into
+3. The payment is shown as **SINEd · waiting**. It turns into
    **SINEd · confirmed** once a node has mined it.
 4. Whichever phone reaches a node first relays the payment. Both may relay;
    the network accepts it once.
@@ -105,6 +105,27 @@ Options, owner's call:
 - **C. Hardware-enforced wallets.** Not possible on stock Android without
   secure-element work; out of scope for v1.
 
+**Owner's pick (Dec 19, 2026): A, with confirmation held until later.**
+The 3-block rule stays. A received SINE is never confirmed on the spot:
+
+1. Receiver shows **SINEd · waiting**. It is not counted as balance.
+2. If either phone reaches a node before the anchor expires, the payment is
+   mined and the SINE becomes **SINEd · confirmed**.
+3. If the anchor expires first, the payment as sent is dead. The sender's
+   wallet keeps a local promise record and locks that coin so it can't be
+   spent elsewhere from this wallet. On its next sync it re-signs the same
+   input, recipient and amount with a fresh anchor and relays it.
+4. The receiver's wallet matches the new payment to the SINE by input,
+   recipient and amount (the payment id changes with the anchor) and marks
+   it confirmed.
+5. If the coin is spent some other way first, the receiver shows
+   **SINE failed**.
+
+The receiver's only protection between SINE and confirmation is the offline
+cap: a waiting SINE is a promise from the sender, not money yet. Only the
+sender can re-sign, so a sender who never comes back online means the SINE
+never confirms.
+
 Also note: each block has a single payment slot, so many SINEs arriving at
 once queue behind each other.
 
@@ -112,7 +133,7 @@ once queue behind each other.
 
 | Phase | What | Gate to move on |
 |---|---|---|
-| 0 | This spec; owner picks anchor option A or B and the offline cap | Decisions written here |
+| 0 | This spec; anchor option A with held confirmation (picked); owner still picks the offline cap | Cap written here |
 | 1 | Audio modem test page: two phones swap a dummy 5375-byte frame; measure speed and error rate in a quiet room, a kitchen and outdoors | Reliable under 60 s in a normal room |
 | 2 | Send on Android (Qoin.me has no send yet) on the zero-value test chain at test.finux.tech | A normal spend mined from a phone |
 | 3 | SINEing in Qoin.me behind a settings switch, off by default, test chain only | Two phones, airplane mode, SINE mined after reconnect; replay and forgery tests pass |
@@ -123,4 +144,4 @@ once queue behind each other.
 
 - Button: **SINE it**
 - Receiver: **Listening…**
-- States: **SINEd · pending**, **SINEd · confirmed**, **SINE expired**
+- States: **SINEd · waiting**, **SINEd · confirmed**, **SINE failed**
