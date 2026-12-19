@@ -32,6 +32,8 @@ Two optional settings on `qoin-node`, both refused on QTST and QOIN-RC:
 
 `icelynx`, `qoinlocker balance/coins/resolve` and `frostweaver ... --share` accept `HOST:PORT` in place of a port. Full block rounds still use the local port.
 
+Tested in `crates/qoin-node` (`cargo test --release -p qoin-node`): two nodes with separate data folders and no shared receipts or clock directory sync over a real public port to the same tip, issuance and chainwork, and the follower restarts from its own folder to the same state. The public port refuses `template`, `seal`, `finish` and `check-signature`. A follower refuses a peer on another network and stores nothing from a peer that serves a corrupted block.
+
 Not here yet: peer discovery, encryption or authentication on the public port, rate limits beyond the connection cap, and opening a firewall port on the server. The deploy workflow still runs the node on loopback only.
 
 ## Still open, needs the owner

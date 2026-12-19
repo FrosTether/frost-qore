@@ -474,35 +474,7 @@ fn main() -> R<()> {
     if net == qtst() {
         fs::create_dir_all(&receipts)?;
     }
-    let mut chain = Chain {
-        pending: Default::default(),
-        round: None,
-        receipts,
-        dir,
-        initial: State::new(net),
-        tip: net,
-        entries: BTreeMap::new(),
-        worker: Worker::default(),
-    };
-    let mut files = vec![];
-    for f in fs::read_dir(&chain.dir)? {
-        let p = f?.path();
-        if p.extension().is_some_and(|e| e == "blk") {
-            files.push(p)
-        }
-    }
-    files.sort();
-    for p in files {
-        if p.metadata()?.len() > 5551 {
-            return Err("oversize block".into());
-        }
-        let b = Block::parse(&fs::read(&p)?)?;
-        let expected = format!("{:06}-{}.blk", b.h.height, hex::encode(b.h.block_id()));
-        if p.file_name().unwrap() != expected.as_str() {
-            return Err("block filename mismatch".into());
-        }
-        chain.ingest(b, false)?;
-    }
+    let mut chain = load(dir, receipts, net)?;
     if net == mainnet_id() && a[3] != "QOIN-RC-EMPTY" && chain.entries.is_empty() {
         let bytes = hex::decode(include_str!("../../../scripts/rc-genesis.hex").trim())?;
         chain.ingest(Block::parse(&bytes)?, true)?;
@@ -541,6 +513,46 @@ fn main() -> R<()> {
     drop(jobs);
     // The chain, and its RandomX worker, stay on this thread. Listeners and the
     // peer follower only pass request lines in and responses out.
+    run(&mut chain, inbox);
+    Ok(())
+}
+
+/// Open a node's chain from the stored `.blk` files in `dir`.
+fn load(dir: PathBuf, receipts: PathBuf, net: Hash) -> R<Chain> {
+    let mut chain = Chain {
+        pending: Default::default(),
+        round: None,
+        receipts,
+        dir,
+        initial: State::new(net),
+        tip: net,
+        entries: BTreeMap::new(),
+        worker: Worker::default(),
+    };
+    let mut files = vec![];
+    for f in fs::read_dir(&chain.dir)? {
+        let p = f?.path();
+        if p.extension().is_some_and(|e| e == "blk") {
+            files.push(p)
+        }
+    }
+    files.sort();
+    for p in files {
+        if p.metadata()?.len() > 5551 {
+            return Err("oversize block".into());
+        }
+        let b = Block::parse(&fs::read(&p)?)?;
+        let expected = format!("{:06}-{}.blk", b.h.height, hex::encode(b.h.block_id()));
+        if p.file_name().unwrap() != expected.as_str() {
+            return Err("block filename mismatch".into());
+        }
+        chain.ingest(b, false)?;
+    }
+    Ok(chain)
+}
+
+/// Answer request lines until every listener and follower has gone.
+fn run(chain: &mut Chain, inbox: mpsc::Receiver<Job>) {
     for job in inbox {
         let response = if job.public && !public_command(&job.line) {
             "ERR not available on the public port".to_owned()
@@ -552,7 +564,6 @@ fn main() -> R<()> {
         }
         let _ = job.reply.send(response);
     }
-    Ok(())
 }
 
 struct Job {
@@ -967,5 +978,173 @@ fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
     let mut forged = chain(&new);
     assert!(reload(&mut forged, 1).is_err());
     fs::remove_dir_all(base)?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn temp(tag: &str) -> R<PathBuf> {
+    let d = env::temp_dir().join(format!(
+        "qoin-{tag}-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
+/// Start a node on its own thread from `dir`, first mining `blocks` blocks
+/// with past timestamps. Returns its request sender and the thread handle.
+#[cfg(test)]
+fn spawn_node(
+    dir: PathBuf,
+    net: Hash,
+    blocks: u64,
+) -> R<(mpsc::Sender<Job>, thread::JoinHandle<()>)> {
+    let (jobs, inbox) = mpsc::channel::<Job>();
+    let (ready, started) = mpsc::channel::<Result<(), String>>();
+    let handle = thread::spawn(move || {
+        let opened = (|| -> R<Chain> {
+            let mut c = load(dir.clone(), dir.join("receipts"), net)?;
+            let start = c.initial.timestamp;
+            for k in 0..blocks {
+                let mut b = c.state().template([1; 32], None, start + 300 * (k + 1))?;
+                b.seal([7; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
+                while !c.worker.valid(&b.h, &net)? {
+                    b.h.nonce += 1;
+                }
+                c.ingest(b, true)?;
+            }
+            Ok(c)
+        })();
+        match opened {
+            Ok(mut c) => {
+                let _ = ready.send(Ok(()));
+                run(&mut c, inbox);
+            }
+            Err(e) => {
+                let _ = ready.send(Err(e.to_string()));
+            }
+        }
+    });
+    started.recv()??;
+    Ok((jobs, handle))
+}
+
+#[cfg(test)]
+fn status(jobs: &mpsc::Sender<Job>) -> Vec<String> {
+    ask(jobs, "status".into(), false)
+        .unwrap()
+        .split_whitespace()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn two_nodes_sync_over_the_public_port_and_replay() -> R<()> {
+    let net = qoin_consensus::rehearsal_id();
+    assert!(open_network(net));
+    let (dir_a, dir_b) = (temp("node-a")?, temp("node-b")?);
+
+    // Node A mines three blocks and opens a real public port.
+    let (a, node_a) = spawn_node(dir_a.clone(), net, 3)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let public_a = listener.local_addr()?.to_string();
+    {
+        let a = a.clone();
+        thread::spawn(move || serve_public(listener, a));
+    }
+    let want = status(&a);
+    assert_eq!(want[2], "3");
+
+    // Mining rounds and local-only commands are refused to strangers.
+    for cmd in [
+        format!("template {} -", hex::encode([1u8; 32])),
+        format!("seal {} {}", hex::encode(EMPTY), hex::encode(EMPTY)),
+        format!("finish 00 {}", hex::encode(EMPTY)),
+        "check-signature 00 00".into(),
+    ] {
+        assert_eq!(
+            qoin_p2p::rpc(public_a.as_str(), &cmd).unwrap_err(),
+            "not available on the public port"
+        );
+    }
+    assert_eq!(qoin_p2p::rpc(public_a.as_str(), "status")?, want.join(" "));
+
+    // Node B starts empty in its own data folder, with no shared receipts or
+    // clock directory, and pulls A's chain over the public port.
+    let (b, node_b) = spawn_node(dir_b.clone(), net, 0)?;
+    assert_eq!(status(&b)[2], "0");
+    pull(&public_a, &b)?;
+    let got = status(&b);
+    assert_eq!(got, want, "B must match A's tip, issuance and chainwork");
+    for n in 0..3 {
+        assert_eq!(
+            ask(&b, format!("get {n}"), false),
+            ask(&a, format!("get {n}"), false)
+        );
+    }
+    // Equal work: following again changes nothing.
+    pull(&public_a, &b)?;
+    assert_eq!(status(&b), want);
+
+    // Restart B from its own folder: same state and chainwork.
+    drop(b);
+    node_b.join().unwrap();
+    let (b, node_b) = spawn_node(dir_b.clone(), net, 0)?;
+    assert_eq!(status(&b), want);
+    drop(b);
+    node_b.join().unwrap();
+
+    drop(a);
+    let _ = node_a;
+    fs::remove_dir_all(dir_a)?;
+    fs::remove_dir_all(dir_b)?;
+    Ok(())
+}
+
+#[test]
+fn follower_rejects_other_networks_and_tampered_blocks() -> R<()> {
+    let net = qoin_consensus::rehearsal_id();
+    let (dir_a, dir_b) = (temp("src")?, temp("dst")?);
+    let (a, _node_a) = spawn_node(dir_a.clone(), net, 1)?;
+    let honest = status(&a).join(" ");
+    let block = ask(&a, "get 0".into(), false).unwrap();
+    let mut bytes = hex::decode(&block)?;
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    let forged = hex::encode(bytes);
+
+    // A fake peer that claims A's chain but serves one corrupted block.
+    let fake = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let fake_addr = fake.local_addr()?.to_string();
+    {
+        let (honest, forged) = (honest.clone(), forged.clone());
+        thread::spawn(move || {
+            for mut s in fake.incoming().flatten() {
+                let Ok(line) = read(&mut s) else { continue };
+                let reply = if line == "status" { honest.clone() } else { forged.clone() };
+                let _ = send(s, &reply);
+            }
+        });
+    }
+    let (b, _node_b) = spawn_node(dir_b.clone(), net, 0)?;
+    let err = pull(&fake_addr, &b).unwrap_err();
+    assert!(err.starts_with("height 0:"), "{err}");
+    assert_eq!(status(&b)[2], "0");
+    assert!(fs::read_dir(&dir_b)?.flatten().all(|f| f.path().extension().is_none_or(|e| e != "blk")));
+
+    // A node on another network is never followed.
+    let dir_c = temp("other")?;
+    let (c, _node_c) = spawn_node(dir_c.clone(), [9; 32], 0)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let public_c = listener.local_addr()?.to_string();
+    thread::spawn(move || serve_public(listener, c));
+    assert_eq!(pull(&public_c, &b).unwrap_err(), "different network");
+
+    // And QTST and the mainnet candidate may not open public ports at all.
+    assert!(!open_network(qtst()) && !open_network(mainnet_id()));
+    for d in [dir_a, dir_b, dir_c] {
+        fs::remove_dir_all(d)?;
+    }
     Ok(())
 }
