@@ -43,7 +43,13 @@ the node runs as. If you change the helper in the repo, install it again by hand
 
 ## 4. The GitHub runner
 
-1. In GitHub, open frost-qore, then Settings, Actions, Runners, New self-hosted
+The runner belongs to the private Frostnote repo, never to frost-qore. frost-qore
+is public, and a pull request on a public repo can change a workflow to run on
+any runner registered there. Frostnote's FrostQoin deploy workflow checks out a
+pinned frost-qore commit and deploys it.
+
+
+1. In GitHub, open **Frostnote** (private), then Settings, Actions, Runners, New self-hosted
    runner, Linux, x64. Keep that page open; it shows the download commands and
    a one-time token.
 2. On the server, `sudo -iu frostdeploy`, then run the page's download and
@@ -51,7 +57,7 @@ the node runs as. If you change the helper in the repo, install it again by hand
 3. Configure it with the token from that page:
 
    ```sh
-   ./config.sh --url https://github.com/FrosTether/frost-qore --token TOKEN_FROM_THAT_PAGE \
+   ./config.sh --url https://github.com/FrosTether/Frostnote --token TOKEN_FROM_THAT_PAGE \
      --name frostqoin-cloudzy --labels frostqoin-cloudzy --unattended
    exit
    ```
@@ -66,7 +72,8 @@ the node runs as. If you change the helper in the repo, install it again by hand
 
 ## 5. Use it
 
-Actions, FrostQoin deploy, Run workflow, then pick:
+In **Frostnote**: Actions, FrostQoin deploy, Run workflow, enter the frost-qore
+commit or branch to deploy (default `main`), then pick:
 
 - **deploy:** build on GitHub, run the QOIN-RC test, install on the server,
   restart, and go back to the previous build by itself if the new one doesn't answer.

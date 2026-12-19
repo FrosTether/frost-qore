@@ -42,7 +42,7 @@ jobs:
           for exe in qoin-node frostweaver icelynx qoinlocker qoin-tape-b qoin-identity qoin-desktop; do
             cp "target/release/$exe" dist/qoin/bin/
           done
-          cp -a start.sh scripts docs README.md LICENSE-* dist/qoin/
+          cp -a start.sh scripts docs README.md LICENSE PATENTS.md TRADEMARKS.md dist/qoin/
           (cd dist/qoin && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
           tar -C dist -czf dist/qoin-linux-x86_64-testnet.tar.gz qoin
       - uses: actions/upload-artifact@v4

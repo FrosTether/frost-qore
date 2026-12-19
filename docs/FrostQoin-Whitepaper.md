@@ -102,7 +102,8 @@ The audio test compares two complete recordings against a Python implementation 
 - [crates/qoin-primitives/src/monetary.rs](https://github.com/FrosTether/frost-qore/blob/d0bfde8b6e3ce33b202b36243a34683328a8dfad/crates/qoin-primitives/src/monetary.rs)
 - [crates/qoin-consensus/src/rewards.rs](https://github.com/FrosTether/frost-qore/blob/d0bfde8b6e3ce33b202b36243a34683328a8dfad/crates/qoin-consensus/src/rewards.rs)
 - [scripts/test-frostnote.py](https://github.com/FrosTether/frost-qore/blob/d0bfde8b6e3ce33b202b36243a34683328a8dfad/scripts/test-frostnote.py)
-- [LICENSE-MIT](https://github.com/FrosTether/frost-qore/blob/d0bfde8b6e3ce33b202b36243a34683328a8dfad/LICENSE-MIT)
-- [LICENSE-APACHE](https://github.com/FrosTether/frost-qore/blob/d0bfde8b6e3ce33b202b36243a34683328a8dfad/LICENSE-APACHE)
+- [LICENSE](../LICENSE) (Clear BSD; no patent rights granted)
+- [PATENTS.md](../PATENTS.md)
+- [TRADEMARKS.md](../TRADEMARKS.md)
 
 The FN1 format note carries the earlier QTST v4 label. Consult the v5 network guide and the pinned implementation for network-specific validation. A reviewer should record any disagreement before treating a document as a wire specification.
