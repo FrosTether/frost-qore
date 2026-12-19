@@ -10,12 +10,25 @@ pub struct Share {
 
 impl Share {
     pub fn valid(&self, parent: Hash, height: u64, bits: u64, worker: &mut Worker) -> R<bool> {
+        self.valid_on(om_id(), parent, height, bits, worker)
+    }
+    /// Check a share on a shared-reward network (OM anchor or private rehearsal).
+    pub fn valid_on(
+        &self,
+        net: Hash,
+        parent: Hash,
+        height: u64,
+        bits: u64,
+        worker: &mut Worker,
+    ) -> R<bool> {
         if self.owner == EMPTY {
             return Err("empty share owner");
         }
-        let net = om_id();
+        if !shared_network(net) {
+            return Err("not a shared-reward network");
+        }
         let challenge = TapeAHeader {
-            magic: OM_MAGIC,
+            magic: if net == om_id() { OM_MAGIC } else { REHEARSAL_MAGIC },
             protocol_version: 2,
             active_suite_flags: ML,
             height,
@@ -63,7 +76,7 @@ impl Block {
         &self.shares
     }
     pub(super) fn share_bytes(&self) -> Vec<u8> {
-        if self.h.magic != OM_MAGIC {
+        if !shared_magic(self.h.magic) {
             return vec![];
         }
         let mut out = vec![self.shares.len() as u8];
@@ -74,19 +87,19 @@ impl Block {
         out
     }
     pub fn include_shares(&mut self, mut shares: Vec<Share>) -> R<()> {
-        if self.h.magic != OM_MAGIC || self.salt != EMPTY {
+        if !shared_magic(self.h.magic) || self.salt != EMPTY {
             return Err("expected unsealed OM template");
         }
         shares.sort_unstable();
         canonical(&shares)?;
         self.shares = shares;
-        self.h.tx_merkle_root = self.base_root(&om_id());
+        self.h.tx_merkle_root = self.base_root(&self.wave_network());
         Ok(())
     }
     pub fn reward_id(&self, owner: Hash) -> Hash {
         hash(&[
             b"QOIN/SHARED/OUTPUT/1",
-            &om_id(),
+            &self.wave_network(),
             &self.h.block_id(),
             &owner,
         ])
@@ -100,7 +113,7 @@ impl Block {
 
 impl State {
     pub(super) fn check_shares(&self, b: &Block, worker: &mut Worker) -> R<()> {
-        if self.net != om_id() {
+        if !shared_network(self.net) {
             return if b.shares.is_empty() {
                 Ok(())
             } else {
@@ -110,7 +123,7 @@ impl State {
         canonical(&b.shares)?;
         let bits = self.bits()?;
         for s in &b.shares {
-            if !s.valid(self.parent, self.next, bits, worker)? {
+            if !s.valid_on(self.net, self.parent, self.next, bits, worker)? {
                 return Err("invalid share proof");
             }
         }

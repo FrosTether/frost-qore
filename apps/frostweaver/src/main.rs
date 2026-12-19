@@ -16,6 +16,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = args[1].parse()?;
     if args[3] == "--share" && args.len() == 4 {
         let owner = parse_hash(&args[2])?;
+        let status = rpc(port, "status")?;
+        let net = parse_hash(status.split_whitespace().nth(1).ok_or("network")?)?;
+        if !qoin_consensus::shared_network(net) {
+            return Err("node is not on a shared-reward network".into());
+        }
         let job = rpc(port, "share-job")?;
         let fields: Vec<_> = job.split_whitespace().collect();
         let [parent, height, bits] = fields.as_slice() else { return Err("invalid share job".into()); };
@@ -25,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut worker = Worker::default();
         let (tip, index, target) = (parse_hash(parent)?, height.parse()?, bits.parse()?);
         let mut poll = Instant::now();
-        while !share.valid(tip, index, target, &mut worker)? {
+        while !share.valid_on(net, tip, index, target, &mut worker)? {
             share.nonce = share.nonce.checked_add(1).ok_or("nonce exhausted")?;
             if poll.elapsed() >= Duration::from_secs(2) {
                 if rpc(port, "share-job")? != job {return Err("stale share job".into());}

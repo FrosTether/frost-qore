@@ -49,6 +49,38 @@ impl Chain {
         let time = fs::read_to_string(self.receipt(parent))?.parse::<u64>()?;
         Ok(time.checked_add(300).ok_or("time overflow")?)
     }
+    fn write_receipt(&self, path: &std::path::Path, time: u64) -> R<()> {
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let mut file = File::create_new(&tmp)?;
+        write!(file, "{time}")?;
+        file.sync_all()?;
+        let result = fs::hard_link(&tmp, path);
+        fs::remove_file(tmp)?;
+        if let Err(e) = result {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(e.into());
+            }
+        }
+        File::open(&self.receipts)?.sync_all()?;
+        Ok(())
+    }
+    /// Reloading blocks this node already stored, or block files copied from
+    /// another machine. Admission timing was enforced when the block was first
+    /// accepted; consensus still enforces proof, Part A and 300 s header
+    /// spacing. A missing receipt is rebuilt from the header timestamp, and the
+    /// wall clock is not consulted, so restart and recovery need neither the
+    /// old receipts folder nor a correct clock.
+    fn reload_time(&self, id: &Hash, parent: &Hash, header_time: u64) -> R<()> {
+        let path = self.receipt(id);
+        if !path.try_exists()? {
+            self.write_receipt(&path, header_time)?;
+        }
+        let seen = fs::read_to_string(path)?.parse::<u64>()?;
+        if seen < self.due(parent)? {
+            return Err("invalid reward clock receipt".into());
+        }
+        Ok(())
+    }
     fn record_time(&self, id: &Hash, parent: &Hash, clock: u64, persist: bool) -> R<()> {
         let path = self.receipt(id);
         let due = self.due(parent)?;
@@ -92,7 +124,10 @@ impl Chain {
         if self.entries.contains_key(&id) {
             return Err("duplicate block".into());
         }
-        if b.h.timestamp > clock.saturating_add(if phased(self.initial.net) { 0 } else { 120 }) {
+        // Future-timestamp checks are admission policy for new blocks only.
+        if persist
+            && b.h.timestamp > clock.saturating_add(if phased(self.initial.net) { 0 } else { 120 })
+        {
             return Err("future timestamp".into());
         }
         let (parent, prev) = if b.h.prev_block_id == self.initial.net {
@@ -106,7 +141,11 @@ impl Chain {
         };
         let state = parent.verify(&b, &mut self.worker)?;
         if self.initial.net == qtst() && !self.receipts.as_os_str().is_empty() {
-            self.record_time(&id, &b.h.prev_block_id, clock, persist)?;
+            if persist {
+                self.record_time(&id, &b.h.prev_block_id, clock, persist)?;
+            } else {
+                self.reload_time(&id, &b.h.prev_block_id, b.h.timestamp)?;
+            }
         }
         let (_, tape) = record(&b.wave_seed(), &prev);
         let label = format!("{:06}-{}.blk", b.h.height, hex::encode(id));
@@ -127,7 +166,7 @@ impl Chain {
             "accepted height={} block={} cb={} payout={} tape_b={} tx={} issued={} best={}",
             b.h.height,
             hex::encode(id),
-            hex::encode(if state.net == qoin_consensus::om_id() { b.reward_id(b.miner) } else { b.coinbase(&state.net) }),
+            hex::encode(if qoin_consensus::shared_network(state.net) { b.reward_id(b.miner) } else { b.coinbase(&state.net) }),
             display(b.payout),
             hex::encode(tape),
             b.tx.as_ref()
@@ -163,17 +202,17 @@ impl Chain {
         let s = self.state();
         let args: Vec<_> = line.split_ascii_whitespace().collect();
         match args.as_slice() {
-            ["share-job"] if s.net == qoin_consensus::om_id() => {
+            ["share-job"] if qoin_consensus::shared_network(s.net) => {
                 Ok(format!("{} {} {}", hex::encode(s.parent), s.next, s.bits()?))
             }
-            ["share", parent, owner, nonce] if s.net == qoin_consensus::om_id() => {
+            ["share", parent, owner, nonce] if qoin_consensus::shared_network(s.net) => {
                 let share = qoin_consensus::Share {owner: parse_hash(owner)?, nonce: nonce.parse()?};
                 let job = (s.parent, s.next, s.bits()?);
                 if parse_hash(parent)? != job.0 || self.pending.contains(&share)
                     || self.pending.len() >= qoin_consensus::rewards::MAX_SHARES {
                     return Err("stale, duplicate or full share set".into());
                 }
-                if !share.valid(job.0, job.1, job.2, &mut self.worker)? {
+                if !share.valid_on(s.net, job.0, job.1, job.2, &mut self.worker)? {
                     return Err("invalid share".into());
                 }
                 self.pending.insert(share);
@@ -194,6 +233,8 @@ impl Chain {
                 "{} {} {} {} {} {} {}",
                 if s.net == qoin_consensus::om_id() {
                     "OM-SHARED"
+                } else if s.net == qoin_consensus::rehearsal_id() {
+                    "OM-REHEARSAL"
                 } else if s.net == mainnet_id() {
                     "QOIN-RC"
                 } else if s.net == qtst() {
@@ -265,7 +306,7 @@ impl Chain {
                     .checked_add(if strict { 300 } else { 0 })
                     .ok_or("clock")?;
                 let mut b = s.template(parse_hash(miner)?, tx, ts)?;
-                if s.net == qoin_consensus::om_id() {
+                if qoin_consensus::shared_network(s.net) {
                     b.include_shares(self.pending.iter().copied().collect())?;
                 }
                 let bytes = hex::encode(b.bytes());
@@ -384,12 +425,16 @@ fn main() -> R<()> {
         return Ok(());
     }
     if a.len() != 4 {
-        return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC".into());
+        return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC|OM-REHEARSAL".into());
     }
     let net = if matches!(a[3].as_str(), "QOIN-RC" | "QOIN-RC-EMPTY") {
         mainnet_id()
     } else if a[3] == "QTST" {
         qtst()
+    } else if a[3] == "OM-REHEARSAL" {
+        // Private, zero-value run of the OM shared-reward rules on its own
+        // network id. Loopback only, like every other mode of this node.
+        qoin_consensus::rehearsal_id()
     } else {
         parse_hash(&a[3])?
     };
@@ -410,6 +455,8 @@ fn main() -> R<()> {
             "QOIN-RC"
         } else if net == qtst() {
             "QTST"
+        } else if net == qoin_consensus::rehearsal_id() {
+            "OM-REHEARSAL"
         } else {
             "QDEV"
         })
@@ -670,5 +717,113 @@ fn pool_snapshot_and_replay() -> R<()> {
     assert!(chain.request(&submit).is_err());
     assert_eq!(chain.request("reveal 0")?,format!("{:016X}",b.reveal()));
     assert_eq!(chain.state().coins.len(),2);
+    Ok(())
+}
+
+#[test]
+fn rehearsal_pool_pays_shares_and_stays_off_mainnet() -> R<()> {
+    let net = qoin_consensus::rehearsal_id();
+    assert_ne!(net, qoin_consensus::om_id());
+    assert_ne!(net, mainnet_id());
+    let mut chain = Chain {
+        pending: Default::default(), round: None, dir: PathBuf::new(),
+        receipts: PathBuf::new(), initial: State::new(net), tip: net,
+        entries: BTreeMap::new(), worker: Worker::default(),
+    };
+    assert!(chain.request("status")?.starts_with("OM-REHEARSAL "));
+    let job = chain.request("share-job")?;
+    assert!(job.starts_with(&hex::encode(net)));
+    let bits = chain.initial.bits()?;
+    let mut proof = qoin_consensus::Share { owner: [2; 32], nonce: 0 };
+    while !proof.valid_on(net, net, 0, bits, &mut chain.worker)? { proof.nonce += 1; }
+    let submit = format!("share {} {} {}", hex::encode(net), hex::encode(proof.owner), proof.nonce);
+    chain.request(&submit)?;
+    assert!(chain.request(&submit).is_err());
+    let raw = chain.request(&format!("template {} -", hex::encode([1u8; 32])))?;
+    let mut b = Block::parse(&hex::decode(raw)?)?;
+    assert_eq!(b.h.magic, qoin_primitives::header::REHEARSAL_MAGIC);
+    assert_eq!(b.shares(), &[proof]);
+    b.seal([11; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
+    while !chain.worker.valid(&b.h, &net)? { b.h.nonce += 1; }
+    // The same bytes never verify on the OM anchor or the mainnet candidate.
+    for other in [qoin_consensus::om_id(), mainnet_id()] {
+        assert!(State::new(other).verify(&b, &mut Worker::default()).is_err());
+    }
+    let line = chain.ingest_at(b.clone(), false, b.h.timestamp)?;
+    assert!(line.contains("payout=13.37013370"));
+    let s = chain.state();
+    assert_eq!(s.issued, 1_337_013_370);
+    assert_eq!(s.coins.len(), 2);
+    let miner = &s.coins[&b.reward_id([1; 32])];
+    let sharer = &s.coins[&b.reward_id([2; 32])];
+    assert_eq!(miner.value + sharer.value, 1_337_013_370);
+    assert!(miner.value > sharer.value);
+    assert_eq!((miner.unlock, sharer.unlock), (60, 60));
+    assert!(chain.request(&format!("balance {}", hex::encode([2u8; 32])))?.contains("immature="));
+    Ok(())
+}
+
+#[test]
+fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
+    let base = env::temp_dir().join(format!(
+        "qtst-recover-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let (blocks, old, new) = (base.join("blocks"), base.join("old"), base.join("new"));
+    for d in [&blocks, &old, &new] {
+        fs::create_dir_all(d)?;
+    }
+    let chain = |receipts: &PathBuf| Chain {
+        pending: Default::default(), round: None, dir: blocks.clone(),
+        receipts: receipts.clone(), initial: State::new(qtst()), tip: qtst(),
+        entries: BTreeMap::new(), worker: Worker::default(),
+    };
+    let mine = |c: &mut Chain, time: u64, clock: u64| -> R<Block> {
+        let mut b = c.state().template([3; 32], None, time)?;
+        b.seal([7; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
+        while !c.worker.valid(&b.h, &qtst())? { b.h.nonce += 1; }
+        c.ingest_at(b.clone(), true, clock)?;
+        Ok(b)
+    };
+    let mut c = chain(&old);
+    let time = c.initial.timestamp;
+    let g = mine(&mut c, time, time + 1000)?;
+    let n = mine(&mut c, time + 300, time + 1300)?;
+    let issued = c.state().issued;
+    let reload = |c: &mut Chain, clock: u64| -> R<()> {
+        let mut files: Vec<_> = fs::read_dir(&blocks)?.map(|f| f.map(|f| f.path())).collect::<Result<_, _>>()?;
+        files.sort();
+        for p in files {
+            c.ingest_at(Block::parse(&fs::read(p)?)?, false, clock)?;
+        }
+        Ok(())
+    };
+    // Restart with the old receipts but a clock that is far behind.
+    let mut r = chain(&old);
+    reload(&mut r, 1)?;
+    assert_eq!((r.state().issued, r.tip), (issued, n.h.block_id()));
+    // Recovery on a new machine: only the block files, no receipts folder.
+    let mut fresh = chain(&new);
+    reload(&mut fresh, 1)?;
+    assert_eq!((fresh.state().issued, fresh.tip), (issued, n.h.block_id()));
+    assert!(fresh.receipt(&g.h.block_id()).is_file());
+    let owner = hex::encode([3u8; 32]);
+    assert_eq!(fresh.request(&format!("balance {owner}"))?, c.request(&format!("balance {owner}"))?);
+    // The recovered node keeps mining; the 300 s reward clock still applies.
+    let mut next = fresh.state().template([3; 32], None, time + 600)?;
+    next.seal([9; 32], qoin_primitives::tape_b::WaveHalf::full(next.wave_seed(), false));
+    while !fresh.worker.valid(&next.h, &qtst())? { next.h.nonce += 1; }
+    assert_eq!(
+        fresh.ingest_at(next.clone(), true, time + 599).unwrap_err().to_string(),
+        "future timestamp"
+    );
+    fresh.ingest_at(next, true, time + 900)?;
+    assert_eq!(fresh.state().issued, issued + 1_337_082_420);
+    // A forged early receipt is still refused on reload.
+    fs::write(fresh.receipt(&n.h.block_id()), (time + 1).to_string())?;
+    let mut forged = chain(&new);
+    assert!(reload(&mut forged, 1).is_err());
+    fs::remove_dir_all(base)?;
     Ok(())
 }

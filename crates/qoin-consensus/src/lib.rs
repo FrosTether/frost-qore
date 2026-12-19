@@ -7,8 +7,16 @@ pub use qoin_pow::Worker as Verifier;
 use qoin_pow::{decode, encode, Worker, BITS, FLOOR, START};
 pub use qoin_primitives::mainnet_id;
 pub use qoin_primitives::om::network as om_id;
+pub use qoin_primitives::om::rehearsal_network as rehearsal_id;
 fn monetary_network(net: Hash) -> bool {
-    net == mainnet_id() || net == om_id()
+    net == mainnet_id() || shared_network(net)
+}
+/// Networks that use the shared 80/20, 12-track coinbase.
+pub fn shared_network(net: Hash) -> bool {
+    net == om_id() || net == rehearsal_id()
+}
+pub(crate) fn shared_magic(magic: [u8; 4]) -> bool {
+    magic == OM_MAGIC || magic == REHEARSAL_MAGIC
 }
 pub fn phased(net: Hash) -> bool {
     net == qtst() || monetary_network(net)
@@ -221,7 +229,7 @@ impl Block {
             &self.h.to_bytes()[..],
             &self.miner,
             &self.payout.to_le_bytes(),
-            if matches!(self.h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC) {
+            if matches!(self.h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC) {
                 &self.salt[..]
             } else {
                 &[]
@@ -237,6 +245,8 @@ impl Block {
             &raw,
             if raw[..4] == OM_MAGIC {
                 OM_MAGIC
+            } else if raw[..4] == REHEARSAL_MAGIC {
+                REHEARSAL_MAGIC
             } else if raw[..4] == MAINNET_MAGIC {
                 MAINNET_MAGIC
             } else if raw[..4] == TESTNET_MAGIC {
@@ -248,12 +258,12 @@ impl Block {
         .ok_or("bad header")?;
         let miner = take(&mut b)?;
         let payout = u64::from_le_bytes(take(&mut b)?);
-        let salt = if matches!(h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC) {
+        let salt = if matches!(h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC) {
             take(&mut b)?
         } else {
             EMPTY
         };
-        let shares = if h.magic == OM_MAGIC { shared::parse(&mut b)? } else { vec![] };
+        let shares = if shared_magic(h.magic) { shared::parse(&mut b)? } else { vec![] };
         let tx = if b.is_empty() {
             None
         } else {
@@ -279,14 +289,16 @@ impl Block {
         ])
     }
     pub fn wave_network(&self) -> Hash {
-        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
+        if self.h.magic == REHEARSAL_MAGIC {
+            rehearsal_id()
+        } else if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
             if self.h.magic == OM_MAGIC { om_id() } else { mainnet_id() }
         } else {
             qtst()
         }
     }
     fn wave_domain(&self) -> &'static [u8] {
-        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
+        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC) {
             b"QOIN_PART_A_V4"
         } else {
             b"QTST_PART_A_V4"
@@ -297,7 +309,7 @@ impl Block {
             return self.h.block_id();
         }
         hash(&[
-            if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
+            if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC) {
                 b"QOIN_WAVE_V4"
             } else {
                 b"QTST_WAVE_V4"
@@ -328,7 +340,7 @@ impl Block {
     }
     fn base_root(&self, net: &Hash) -> Hash {
         let mut cb = self.coinbase(net);
-        if self.h.magic == OM_MAGIC {
+        if shared_magic(self.h.magic) {
             cb = hash(&[b"QOIN/SHARED/1", &cb, &self.share_bytes()]);
         }
         match &self.tx {
@@ -376,6 +388,8 @@ impl State {
     fn magic(&self) -> [u8; 4] {
         if self.net == om_id() {
             OM_MAGIC
+        } else if self.net == rehearsal_id() {
+            REHEARSAL_MAGIC
         } else if self.net == mainnet_id() {
             MAINNET_MAGIC
         } else if self.net == qtst() {
@@ -555,7 +569,7 @@ impl State {
                 }
             }
         }
-        if self.net == om_id() {
+        if shared_network(self.net) {
             let owners: Vec<_> = b.shares().iter().map(|s| s.owner).collect();
             let outputs = next.window.advance(
                 b.miner, work(h.compact_target_u64).ok_or("target")?, &owners, b.payout,

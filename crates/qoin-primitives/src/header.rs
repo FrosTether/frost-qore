@@ -46,11 +46,13 @@ impl TapeAHeader {
 
 pub const OM_MAGIC: [u8; 4] = *b"QOM1";
 pub const DEV_MAGIC: [u8; 4] = *b"QDEV";
+/// Private zero-value rehearsal of the OM shared-reward rules. Never mainnet.
+pub const REHEARSAL_MAGIC: [u8; 4] = *b"QOMR";
 
 impl TapeAHeader {
     pub fn parse(b: &[u8], expected: [u8; 4]) -> Option<Self> {
         if b.len() != HEADER_SIZE
-            || ![MAINNET_MAGIC, TESTNET_MAGIC, DEV_MAGIC, OM_MAGIC].contains(&expected)
+            || ![MAINNET_MAGIC, TESTNET_MAGIC, DEV_MAGIC, OM_MAGIC, REHEARSAL_MAGIC].contains(&expected)
             || b[..4] != expected
             || b[4..6] != PROTOCOL_VERSION.to_le_bytes()
         {

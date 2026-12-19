@@ -185,10 +185,25 @@ pub fn write_wav(mut out: impl Write, id: &Hash, seconds: u32) -> io::Result<()>
     out.write_all(&wav_header(seconds).ok_or(io::ErrorKind::InvalidInput)?)?;
     write_pcm(out, id, seconds)
 }
+/// Digest of the whole canonical waveform: the same Part A and Part B digests
+/// that block settlement checks, bound under one domain. Record version 1
+/// hashed only the first second, which is the shared 40 Hz sync, so it was
+/// identical for every seed.
+pub fn pcm_digest(id: &Hash) -> Hash {
+    crate::hash(&[
+        b"WAVENOTE_TAPE_B_PCM_V2",
+        &WaveHalf::full(*id, false),
+        &WaveHalf::full(*id, true),
+    ])
+}
+pub const RECORD_VERSION: u16 = 2;
 pub fn record(id: &Hash, prev: &Hash) -> ([u8; 132], Hash) {
-    let mut h = Sha3_256::new();
-    write_pcm(&mut h, id, 1).expect("digest writer cannot fail");
-    tape_b_record_id(id, prev, &derive_params(id), &h.finalize().into())
+    let (mut rec, _) = tape_b_record_id(id, prev, &derive_params(id), &pcm_digest(id));
+    rec[0..2].copy_from_slice(&RECORD_VERSION.to_le_bytes());
+    let mut hasher = Sha3_256::new();
+    hasher.update(b"WAVENOTE_TAPE_B_REC_V3");
+    hasher.update(rec);
+    (rec, hasher.finalize().into())
 }
 pub fn validate_record(bytes: &[u8], id: &Hash, prev: &Hash) -> Option<Hash> {
     if bytes.len() != 132 {

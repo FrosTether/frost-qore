@@ -10,13 +10,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = a[1].parse()?;
     let status = rpc(port, "status")?;
     let fields: Vec<_> = status.split_whitespace().collect();
-    if fields.len() != 7 || !matches!(fields[0], "QDEV" | "QTST" | "QOIN-RC") {
+    if fields.len() != 7
+        || !matches!(fields[0], "QDEV" | "QTST" | "QOIN-RC" | "OM-SHARED" | "OM-REHEARSAL")
+    {
         return Err("bad status".into());
     }
     let net = parse_hash(fields[1])?;
     let count = fields[2].parse::<u64>()?;
     if count > 512 {
         return Err("outside development limit".into());
+    }
+    if matches!(fields[0], "OM-SHARED" | "OM-REHEARSAL") {
+        return shared(port, &a, &fields, net, count);
     }
     if net == qoin_consensus::mainnet_id() || fields[0] == "QOIN-RC" {
         if fields[0] != "QOIN-RC" || net != qoin_consensus::mainnet_id() {
@@ -115,5 +120,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             display(t.fee)
         )
     }
+    Ok(())
+}
+
+/// Observer for the shared-reward networks. Replays every block from the
+/// anchor, checks each Tape B record and the node's reported state, then lists
+/// the chain as one line per block: who sealed it, how many partial-work shares
+/// it carried and how the coinbase was split. Read-only: it never mines or relays.
+fn shared(
+    port: u16,
+    a: &[String],
+    fields: &[&str],
+    net: qoin_primitives::Hash,
+    count: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let expect = if fields[0] == "OM-SHARED" {
+        qoin_consensus::om_id()
+    } else {
+        qoin_consensus::rehearsal_id()
+    };
+    if net != expect {
+        return Err("wrong network".into());
+    }
+    if a.get(2).is_some_and(|s| s == "sync") {
+        return Err("IceLynx only observes shared-reward networks".into());
+    }
+    let pick = a.get(2).map(|n| n.parse::<u64>()).transpose()?;
+    if pick.is_some_and(|h| h >= count) {
+        return Err("unknown height".into());
+    }
+    let mut state = qoin_consensus::State::new(net);
+    let mut verifier = qoin_consensus::Verifier::default();
+    let mut tape = [0u8; 32];
+    for height in 0..count {
+        let b = Block::parse(&hex::decode(rpc(port, &format!("get {height}"))?)?)?;
+        let next = state.verify(&b, &mut verifier)?;
+        tape = qoin_primitives::tape_b::record(&b.wave_seed(), &tape).1;
+        if hex::encode(tape) != rpc(port, &format!("tape {height}"))? {
+            return Err("bad tape".into());
+        }
+        let mut owners = vec![b.miner];
+        owners.extend(b.shares().iter().map(|s| s.owner));
+        owners.sort_unstable();
+        owners.dedup();
+        let split: Vec<_> = owners
+            .iter()
+            .filter_map(|o| next.coins.get(&b.reward_id(*o)).map(|c| (o, c.value)))
+            .collect();
+        if pick.is_none() || pick == Some(height) {
+            println!(
+                "{} height={height} block={} sealed_by={} shares={} payout={} unlock={}",
+                fields[0],
+                hex::encode(b.h.block_id()),
+                hex::encode(b.miner),
+                b.shares().len(),
+                display(b.payout),
+                height + qoin_primitives::monetary::mainnet::COINBASE_MATURITY,
+            );
+            if pick.is_some() {
+                for s in b.shares() {
+                    println!("share owner={} nonce={}", hex::encode(s.owner), s.nonce);
+                }
+                for (owner, value) in &split {
+                    println!("reward owner={} amount={}", hex::encode(owner), display(*value));
+                }
+                println!("reveal={:016X}", b.reveal());
+            }
+        }
+        state = next;
+    }
+    if hex::encode(state.parent) != fields[3]
+        || display(state.issued) != fields[4]
+        || state.chainwork.to_string() != fields[5]
+    {
+        return Err("state mismatch".into());
+    }
+    println!("Verified {} blocks on {}", count, fields[0]);
+    println!("{}", fields.join(" "));
     Ok(())
 }

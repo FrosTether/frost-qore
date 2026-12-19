@@ -8,6 +8,13 @@ pub const WAV_DIGEST: Hash = [0xa0,0x58,0xa5,0x80,0x4a,0xa2,0x8e,0xca,0xcf,0x61,
 pub fn network() -> Hash {
     hash(&[b"QOIN/OM/anchor/v2/shared-20-80-12", &mainnet_id(), &WAV_DIGEST])
 }
+/// Private OM rehearsal network. Same consensus rules and monetary schedule as
+/// the OM anchor, but a distinct network id and header magic, so no rehearsal
+/// block, share, coin or signature is valid on the OM anchor or QOIN mainnet.
+/// NEW (Dec 19 2026): not a recovered historical design; awaiting owner review.
+pub fn rehearsal_network() -> Hash {
+    hash(&[b"QOIN/OM-REHEARSAL/v1/zero-value", &network()])
+}
 // QLC4 uses the QLC3 layout with a waveform seed and FrostSync v4 synthesis.
 // The index is metadata. The caller must bind it and the seed to a verified block.
 pub fn recipe(index: u64, seed: Hash) -> [u8; 49] {

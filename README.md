@@ -1,4 +1,10 @@
-# Frostnote Protocol
+# FrostQore
+
+The FrostQoin chain: node, FrostWeaver miner, Qoin.me wallet and IceLynx observer. See [the suite map](docs/FROSTQORE-SUITE.md) for what runs today and what is still open.
+
+Private rehearsal of the shared-reward rules: `qoin-node DATA_DIR PORT OM-REHEARSAL`, then `frostweaver PORT LOCK --share` and `icelynx PORT`. Zero value, loopback only.
+
+## Frostnote Protocol
 
 ## QOIN candidate setup
 
