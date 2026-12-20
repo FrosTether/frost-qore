@@ -260,6 +260,10 @@ impl Chain {
                     s.names.get(*name).ok_or("name not registered")?,
                 ))
             }
+            ["lesson", pack] => {
+                let l = s.lessons.get(&parse_hash(pack)?).ok_or("lesson pack not recorded")?;
+                Ok(format!("signer={} height={}", hex::encode(l.signer), l.height))
+            }
             ["handle", owner] => {
                 let id = parse_hash(owner)?;
                 Ok(s.names
@@ -565,7 +569,7 @@ struct Job {
 /// everything that touches local state other than validated relay stay on
 /// the loopback port.
 const PUBLIC: &[&str] = &[
-    "status", "get", "tape", "balance", "coins", "resolve", "handle", "qlc", "reveal",
+    "status", "get", "tape", "balance", "coins", "resolve", "handle", "lesson", "qlc", "reveal",
     "share-job", "share", "submit",
 ];
 const PUBLIC_CONNECTIONS: usize = 16;

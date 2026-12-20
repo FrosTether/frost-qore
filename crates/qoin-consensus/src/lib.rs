@@ -49,6 +49,23 @@ pub struct Payment {
     pub sig: Vec<u8>,
 }
 
+/// Input marker for a lesson-pack record: a zero-value entry, signed by a named
+/// wallet, that stores the id of a signed FrostWAIV lesson pack. No coin can
+/// have this id, so a record never spends anything.
+pub fn lesson_input() -> Hash {
+    hash(&[b"QOIN/LESSON/1".as_slice()])
+}
+/// Lesson records are on for QDEV and QTST only. QOIN, OM and the rehearsal
+/// keep their rules unchanged until an owner turns them on there.
+pub fn lessons_enabled(net: Hash) -> bool {
+    !monetary_network(net)
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lesson {
+    pub signer: Hash,
+    pub height: u64,
+}
+
 pub fn name_code(name: &str) -> R<Hash> {
     let label = name.strip_suffix(".qoin.me").ok_or("use name.qoin.me")?;
     if !(1..=32).contains(&label.len())
@@ -74,6 +91,26 @@ impl Payment {
             return Err("empty network or anchor");
         }
         Self::signed(net, sk, EMPTY, name_code(name)?, 0, 0, Some(anchor))
+    }
+    /// Records a FrostWAIV lesson pack id. The anchor must be one of the last
+    /// three blocks, like a name registration.
+    pub fn lesson(net: &Hash, anchor: Hash, sk: &Secret, pack: Hash) -> R<Self> {
+        if *net == EMPTY || anchor == EMPTY || pack == EMPTY {
+            return Err("empty network, anchor or lesson pack");
+        }
+        if !lessons_enabled(*net) {
+            return Err("lesson records are off on this network");
+        }
+        Self::signed(net, sk, lesson_input(), pack, 0, 0, Some(anchor))
+    }
+    pub fn lesson_record(&self) -> R<Option<Hash>> {
+        if self.input != lesson_input() {
+            return Ok(None);
+        }
+        if self.anchor.is_none() || self.recipient == EMPTY || self.amount != 0 || self.fee != 0 {
+            return Err("invalid lesson record");
+        }
+        Ok(Some(self.recipient))
     }
     pub fn registration(&self) -> R<Option<(String, Hash)>> {
         if self.input != EMPTY || self.anchor.is_none() {
@@ -162,7 +199,9 @@ impl Payment {
     }
     fn message(&self, net: &Hash) -> Hash {
         hash(&[
-            if self.anchor.is_some() && self.input == EMPTY {
+            if self.input == lesson_input() {
+                b"QOIN_LESSON_V1"
+            } else if self.anchor.is_some() && self.input == EMPTY {
                 b"QTST_NAME_V1"
             } else if self.anchor.is_some() {
                 b"QTST_TX_V1"
@@ -365,6 +404,7 @@ pub struct State {
     pub timestamp: u64,
     pub chainwork: u64,
     pub names: BTreeMap<String, Hash>,
+    pub lessons: BTreeMap<Hash, Lesson>,
     recent: [Hash; 3],
     first_time: u64,
     window: rewards::Window,
@@ -380,6 +420,7 @@ impl State {
             timestamp: if net == qtst() { 1797465600 } else { 0 },
             chainwork: 0,
             names: BTreeMap::new(),
+            lessons: BTreeMap::new(),
             recent: [net, EMPTY, EMPTY],
             first_time: 0,
             window: rewards::Window::default(),
@@ -426,7 +467,7 @@ impl State {
         ))
     }
     fn window_ok(&self, t: &Payment) -> R<()> {
-        if t.input == EMPTY && t.anchor.is_some() {
+        if (t.input == EMPTY || t.input == lesson_input()) && t.anchor.is_some() {
             return match t.anchor {
                 Some(a) if a != EMPTY && self.recent.contains(&a) => Ok(()),
                 _ => Err("expired or wrong spend anchor"),
@@ -440,6 +481,20 @@ impl State {
     }
     fn available(&self, t: &Payment) -> R<Option<(String, Hash)>> {
         self.window_ok(t)?;
+        if let Some(pack) = t.lesson_record()? {
+            if !lessons_enabled(self.net) {
+                return Err("lesson records are off on this network");
+            }
+            check(ML, &t.key, &t.message(&self.net), &t.sig)?;
+            let signer = lock(ML, &t.key)?;
+            if !self.names.values().any(|owner| *owner == signer) {
+                return Err("register a name before recording lessons");
+            }
+            if self.lessons.contains_key(&pack) {
+                return Err("lesson pack already recorded");
+            }
+            return Ok(None);
+        }
         let reg = t.registration()?;
         if reg.is_some() {
             check(ML, &t.key, &t.message(&self.net), &t.sig)?;
@@ -542,7 +597,11 @@ impl State {
         }
         let mut next = self.clone();
         if let Some(t) = &b.tx {
-            if let Some((name, id)) = self.available(t)? {
+            if let Some(pack) = t.lesson_record()? {
+                self.available(t)?;
+                let signer = lock(ML, &t.key)?;
+                next.lessons.insert(pack, Lesson { signer, height: self.next });
+            } else if let Some((name, id)) = self.available(t)? {
                 check(ML, &t.key, &t.message(&self.net), &t.sig)?;
                 next.names.insert(name, id);
             } else {
@@ -1132,4 +1191,59 @@ fn om_starts_empty_and_rejects_rehearsal() {
     assert_eq!(b.payout, 1_337_013_370);
     assert_eq!(Block::parse(&b.bytes()).unwrap().bytes(), b.bytes());
     assert!(state.verify(&b, &mut Worker::default()).is_err());
+}
+
+#[test]
+fn lesson_records_need_a_name_and_stay_off_monetary_networks() {
+    let sk = qoin_crypto::create(ML).unwrap();
+    let s = State::new(qtst());
+    let pack = [7u8; 32];
+    // A wallet with no name cannot record.
+    let early = Payment::lesson(&s.net, s.parent, &sk, pack).unwrap();
+    assert_eq!(
+        s.template([5; 32], Some(early), s.timestamp).unwrap_err(),
+        "register a name before recording lessons"
+    );
+    let reg = Payment::register(s.parent, &sk, "jake.qoin.me").unwrap();
+    let named = s
+        .transition(&s.template([5; 32], Some(reg), s.timestamp).unwrap())
+        .unwrap();
+    let t = Payment::lesson(&named.net, named.parent, &sk, pack).unwrap();
+    assert_eq!(Payment::parse(&t.bytes()).unwrap().bytes(), t.bytes());
+    // Tampering with the pack id or adding value breaks the record.
+    let mut moved = t.clone();
+    moved.recipient = [8; 32];
+    assert_eq!(
+        named.template([5; 32], Some(moved), named.timestamp + 300).unwrap_err(),
+        "invalid signature"
+    );
+    let mut paid = t.clone();
+    paid.amount = 1;
+    assert_eq!(
+        named.template([5; 32], Some(paid), named.timestamp + 300).unwrap_err(),
+        "invalid lesson record"
+    );
+    let b = named.template([5; 32], Some(t.clone()), named.timestamp + 300).unwrap();
+    let after = named.transition(&Block::parse(&b.bytes()).unwrap()).unwrap();
+    assert_eq!(
+        after.lessons[&pack],
+        Lesson { signer: lock(ML, &t.key).unwrap(), height: named.next }
+    );
+    assert_eq!(after.issued, named.issued + block_subsidy_atoms(named.next));
+    // The same pack cannot be recorded twice.
+    let again = Payment::lesson(&after.net, after.parent, &sk, pack).unwrap();
+    assert_eq!(
+        after.template([5; 32], Some(again), after.timestamp + 300).unwrap_err(),
+        "lesson pack already recorded"
+    );
+    // QOIN, OM and the rehearsal refuse lesson records.
+    for net in [mainnet_id(), om_id(), rehearsal_id()] {
+        assert!(Payment::lesson(&net, [1; 32], &sk, pack).is_err());
+        let mut forged = t.clone();
+        forged.anchor = Some(net);
+        assert_eq!(
+            State::new(net).available(&forged).unwrap_err(),
+            "lesson records are off on this network"
+        );
+    }
 }

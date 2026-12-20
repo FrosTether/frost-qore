@@ -52,6 +52,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  eprintln!("Mine this signed registration within three blocks");
  println!("{}",hex::encode(address(&sk)?));
  }
+ ["record-lesson",port,path,pack,out]=>{
+ let pack=parse_hash(pack)?;
+ let status=rpc(*port,"status")?;
+ let f:Vec<_>=status.split_whitespace().collect();
+ if f.len()!=7 || !matches!(f[0],"QTST"|"QDEV"){return Err("lesson records are on for QTST and QDEV only".into())}
+ let net=parse_hash(f[1])?;
+ if (f[0]=="QTST") != (net==qoin_consensus::qtst()){return Err("network mismatch".into())}
+ let sk=unlock(Path::new(path),password()?.as_bytes())?;
+ let t=Payment::lesson(&net,parse_hash(f[3])?,&sk,pack)?;
+ save(Path::new(out),&t.bytes())?;
+ eprintln!("Mine this signed lesson record within three blocks. Your wallet needs a name first.");
+ println!("{}",hex::encode(pack));
+ }
+ ["lesson",port,pack]=>{
+ println!("{}",rpc(*port,&format!("lesson {}",hex::encode(parse_hash(pack)?)))?);
+ }
  ["backup-name",port,path,name,out]=>{
  let code=qoin_consensus::name_code(name)?;
  let owner=parse_hash(&rpc(*port,&format!("resolve {name}"))?)?;
@@ -81,7 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  eprintln!("QDEV offline signature for {} plus fee {}",display(t.amount),display(t.fee));
  println!("{}",hex::encode(t.id(&net)));
  }
- _=>return Err("qoinlocker register PORT WALLET NAME TX | resolve PORT NAME | backup-name PORT WALLET NAME BUNDLE | restore-name BUNDLE NEW_WALLET | new FILE | address FILE | backup/restore FROM TO | balance/coins PORT LOCK | sign-qtst FILE TIP INPUT LOCK ATOMS FEE OUT | sign FILE NETWORK INPUT LOCK ATOMS FEE OUT".into())
+ _=>return Err("qoinlocker register PORT WALLET NAME TX | record-lesson PORT WALLET PACK_ID TX | lesson PORT PACK_ID | resolve PORT NAME | backup-name PORT WALLET NAME BUNDLE | restore-name BUNDLE NEW_WALLET | new FILE | address FILE | backup/restore FROM TO | balance/coins PORT LOCK | sign-qtst FILE TIP INPUT LOCK ATOMS FEE OUT | sign FILE NETWORK INPUT LOCK ATOMS FEE OUT".into())
  }
     Ok(())
 }
