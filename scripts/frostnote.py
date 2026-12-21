@@ -16,7 +16,7 @@ def H(*parts):
     return h.digest()
 
 
-NET = H(b"QOIN/QTST/v5/frostsync40/1337013370/1797465600/201fffff/300/172800/spend-window-3")
+NET = H(b"QOIN/QTST/v6/frostsync40/1337013370/1797465600/201fffff/300/172800/spend-window-3/sine-window-288")
 LUT_PATH = Path(__file__).resolve().parents[1] / "crates/qoin-primitives/src/q_lut.rs"
 LUT = np.fromstring(LUT_PATH.read_text().split("= [")[1].split("]")[0].strip().rstrip(","),
                     sep=",", dtype=np.int64)

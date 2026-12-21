@@ -89,6 +89,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  eprintln!("QTST only. Spend valid for three blocks following {tip}");
  println!("{}",hex::encode(t.id(&qoin_consensus::qtst())));
  }
+ ["sine",port,path,input,to,amount,fee,out]=>{
+ let status=rpc(*port,"status")?;
+ let f:Vec<_>=status.split_whitespace().collect();
+ if f.len()!=7 || !matches!(f[0],"QTST"|"OM-REHEARSAL"){return Err("SINEing runs on QTST or OM-REHEARSAL only".into())}
+ let net=parse_hash(f[1])?;
+ if !qoin_consensus::sine_network(net){return Err("network mismatch".into())}
+ let sk=unlock(Path::new(path),password()?.as_bytes())?;
+ let t=Payment::sine(&net,parse_hash(f[3])?,&sk,parse_hash(input)?,parse_hash(to)?,amount.parse()?,fee.parse()?)?;
+ save(Path::new(out),&t.bytes())?;
+ eprintln!("SINEd {} plus fee {}. Mine it within {} blocks (about 24 hours) after {}",display(t.amount),display(t.fee),qoin_consensus::SINE_WINDOW,f[3]);
+ println!("{}",hex::encode(t.id(&net)));
+ }
  ["sign",path,net,input,to,amount,fee,out]=>{
  let sk=unlock(Path::new(path),password()?.as_bytes())?;
  let net=parse_hash(net)?;
@@ -97,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  eprintln!("QDEV offline signature for {} plus fee {}",display(t.amount),display(t.fee));
  println!("{}",hex::encode(t.id(&net)));
  }
- _=>return Err("qoinlocker register PORT WALLET NAME TX | record-lesson PORT WALLET PACK_ID TX | lesson PORT PACK_ID | resolve PORT NAME | backup-name PORT WALLET NAME BUNDLE | restore-name BUNDLE NEW_WALLET | new FILE | address FILE | backup/restore FROM TO | balance/coins PORT LOCK | sign-qtst FILE TIP INPUT LOCK ATOMS FEE OUT | sign FILE NETWORK INPUT LOCK ATOMS FEE OUT".into())
+ _=>return Err("qoinlocker register PORT WALLET NAME TX | record-lesson PORT WALLET PACK_ID TX | lesson PORT PACK_ID | resolve PORT NAME | backup-name PORT WALLET NAME BUNDLE | restore-name BUNDLE NEW_WALLET | new FILE | address FILE | backup/restore FROM TO | balance/coins PORT LOCK | sign-qtst FILE TIP INPUT LOCK ATOMS FEE OUT | sine PORT FILE INPUT LOCK ATOMS FEE OUT | sign FILE NETWORK INPUT LOCK ATOMS FEE OUT".into())
  }
     Ok(())
 }

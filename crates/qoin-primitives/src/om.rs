@@ -13,7 +13,10 @@ pub fn network() -> Hash {
 /// block, share, coin or signature is valid on the OM anchor or QOIN mainnet.
 /// NEW (Dec 19 2026): not a recovered historical design; awaiting owner review.
 pub fn rehearsal_network() -> Hash {
-    hash(&[b"QOIN/OM-REHEARSAL/v1/zero-value", &network()])
+    hash(&[
+        b"QOIN/OM-REHEARSAL/v2/zero-value/sine-window-288",
+        &network(),
+    ])
 }
 // QLC4 uses the QLC3 layout with a waveform seed and FrostSync v4 synthesis.
 // The index is metadata. The caller must bind it and the seed to a verified block.
