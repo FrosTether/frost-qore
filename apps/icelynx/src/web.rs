@@ -78,7 +78,7 @@ fn chain_json(node: &str) -> Result<String, Box<dyn std::error::Error>> {
 
 pub fn serve(listen: &str, node: &str) -> Result<(), Box<dyn std::error::Error>> {
     let server = TcpListener::bind(listen)?;
-    println!("IceLynx web on http://{} reading {node}", server.local_addr()?);
+    println!("Frost.it explorer on http://{} reading {node}", server.local_addr()?);
     let mut cache: Option<(Instant, Result<String, String>)> = None;
     for stream in server.incoming() {
         let Ok(mut s) = stream else { continue };
