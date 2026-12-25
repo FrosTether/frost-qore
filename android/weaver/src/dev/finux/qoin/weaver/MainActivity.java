@@ -21,7 +21,7 @@ import java.nio.charset.StandardCharsets;
  */
 public final class MainActivity extends Activity {
     private static final int FG = 0xfff2f7fb, DIM = 0xffafc3cf, CYAN = 0xff00e5ff, ORANGE = 0xffff6d00, PANEL = 0xff080b10;
-    private EditText node, lock;
+    private EditText node, lock, tone;
     private TextView status, log;
     private Button toggle;
     private volatile boolean running;
@@ -51,6 +51,8 @@ public final class MainActivity extends Activity {
         label(page, "PAYOUT   /   YOUR QOIN.ME PUBLIC LOCK");
         lock = field(page, prefs.getString("lock", ""), "64 hex characters from Qoin.me", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         lock.setTypeface(Typeface.MONOSPACE);
+        label(page, "SOLFEGGIO   /   THE TONE YOUR WALLET WAS MADE UNDER (OM-REHEARSAL)");
+        tone = field(page, prefs.getString("tone", ""), "174 285 396 417 528 639 741 852 963 Hz", InputType.TYPE_CLASS_NUMBER);
         toggle = new Button(this);
         toggle.setAllCaps(false);
         toggle.setTextSize(17);
@@ -71,13 +73,15 @@ public final class MainActivity extends Activity {
         final String payout = lock.getText().toString().trim().toLowerCase();
         if (!payout.matches("[0-9a-f]{64}")) { status.setText("Enter the 64-character public lock from Qoin.me."); return; }
         if (target.isEmpty()) { status.setText("Enter the node as HOST:PORT."); return; }
-        getSharedPreferences("weaver", MODE_PRIVATE).edit().putString("node", target).putString("lock", payout).apply();
+        final String hz = tone.getText().toString().trim();
+        if (!hz.isEmpty() && !java.util.Arrays.asList("174","285","396","417","528","639","741","852","963").contains(hz)) { status.setText("Enter one of the nine solfeggio tones, in Hz."); return; }
+        getSharedPreferences("weaver", MODE_PRIVATE).edit().putString("node", target).putString("lock", payout).putString("tone", hz).apply();
         final File bin = new File(getApplicationInfo().nativeLibraryDir, "libfrostweaver.so");
         running = true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         paint();
         status.setText("Connecting to " + target + "…");
-        worker = new Thread(() -> loop(bin, target, payout), "QoinWeaver");
+        worker = new Thread(() -> loop(bin, target, payout, hz), "QoinWeaver");
         worker.start();
     }
 
@@ -89,10 +93,15 @@ public final class MainActivity extends Activity {
         runOnUiThread(this::paint);
     }
 
-    private void loop(File bin, String target, String payout) {
+    private void loop(File bin, String target, String payout, String hz) {
         try {
             String[] s = Node.call(target, "status").split(" ");
             post("Node " + (s.length > 2 ? s[0] + " · height " + s[2] : "connected"), null);
+            if (s.length > 0 && s[0].equals("OM-REHEARSAL") && hz.isEmpty()) {
+                post("This node records each mint's solfeggio. Enter the tone your wallet was made under.", null);
+                stop();
+                return;
+            }
             if (s.length > 0 && !s[0].startsWith("OM-")) {
                 post("This node is on " + s[0] + ", which has no shares. Use an OM-REHEARSAL node.", null);
                 stop();
@@ -107,7 +116,8 @@ public final class MainActivity extends Activity {
             String out;
             int code;
             try {
-                Process p = new ProcessBuilder(bin.getAbsolutePath(), target, payout, "--share").redirectErrorStream(true).start();
+                ProcessBuilder pb = hz.isEmpty() ? new ProcessBuilder(bin.getAbsolutePath(), target, payout, "--share") : new ProcessBuilder(bin.getAbsolutePath(), target, payout, "--share", hz);
+                Process p = pb.redirectErrorStream(true).start();
                 current = p;
                 out = read(p.getInputStream());
                 code = p.waitFor();
