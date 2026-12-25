@@ -1,0 +1,11 @@
+[package]
+name = "fotrgate"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+description = "Public fOTR v2 front for a QDEV port: post-quantum, forward-secret RPC"
+
+[dependencies]
+qoin-fotr = {path="../../crates/qoin-fotr"}
+qoin-p2p = {path="../../crates/qoin-p2p"}

@@ -10,7 +10,7 @@ frost-qore is the home of the one FrostQoin chain. `main` starts as an unchanged
 | Consensus | `crates/qoin-consensus` | Blocks, spends, `.qoin.me` names, shared 80/20 coinbase over a 12-track window, 60-block maturity. |
 | Primitives | `crates/qoin-primitives` | WAVEnote V2 money (`monetary::mainnet`), ASERT 300 s / 172 800 s, 1025-entry quarter-wave LUT, Tape B, QLC4 49-byte recipe, OM.WAV anchor. |
 | Proof of work | `crates/qoin-pow`, `vendor/RandomX-2.0.1` | RandomX v2, light and full mode. |
-| Crypto | `crates/qoin-crypto` | ML-DSA-65 (0x0101) active; SLH-DSA 0x0102/0x0103 adapters; lock = SHA3-256("QOIN_LOCK_V2" ‖ suite ‖ key). |
+| Crypto | `crates/qoin-crypto` | ML-DSA-87 (0x0104) active; ML-DSA-65 (0x0101) import only; SLH-DSA 0x0102/0x0103 adapters; lock = SHA3-256("QOIN_LOCK_V2" ‖ suite ‖ key). |
 | Qoin.me wallet | `apps/qoinlocker`, `crates/qoin-wallet`, `android/` | Desktop/CLI: create, back up, restore, balance, sign spends, register names; takes `HOST:PORT`. Android: creates and recovers a wallet and checks its balance on a node you name. No send on Android yet. |
 | FrostWeaver miner | `apps/frostweaver` | CLI and desktop. Part A / Part B rounds, partial-work shares (`--share`). The desktop tab still only connects to QDEV and QTST. |
 | IceLynx observer | `apps/icelynx` | Verifies and lists the chain. New here: replays OM-SHARED and OM-REHEARSAL, with per-block shares and reward split. Read-only on shared networks. |
@@ -56,3 +56,7 @@ Nothing here launches mainnet, creates a genesis for OM or QOIN, or opens a publ
 - **Qoin.me APK** (Check balance) and **QoinWeaver APK** (share miner) are built by the `android-apks` CI job and uploaded as the `frostqoin-android-apks` artifact. Each build has its own signing key, so Android will refuse to update over an earlier install: back up the wallet (.qme) before uninstalling.
 - Both apps need a node with a public port on a shared-reward network. `deploy/frost-qore-rehearsal.service` runs OM-REHEARSAL with public port 47101 next to the existing QOIN-RC node. Not installed by the deploy workflow.
 - `deploy/icelynx-web.service` runs `icelynx --http 127.0.0.1:8088 35534`; a Cloudflare Tunnel would publish it as see.finux.tech. Not installed or published yet.
+
+## fOTR v2 links
+
+Any node address can be `fotr://HOST:PORT#FINGERPRINT`. `fotrgate IDENTITY_FILE LISTEN_ADDR UPSTREAM_PORT` puts an fOTR v2 front (ML-KEM-1024 + X25519, forward-secret, deniable) on a node or a FrostHum gateway. See [FOTR.md](FOTR.md).

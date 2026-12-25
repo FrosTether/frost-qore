@@ -73,7 +73,7 @@ A reorganization must reconstruct the window from the surviving branch. Reviewer
 
 ## 6. Wallets, trust and open work
 
-Qoin.me manages wallet keys. The reference spending suite uses ML-DSA-65 with suite identifier 0x0101. The output lock binds a domain label, suite and public key using SHA3-256. The repository also contains SLH-DSA adapters. An implemented signature suite alone provides no guarantee of end-to-end quantum security, transaction privacy or secure recovery.
+Qoin.me manages wallet keys. The reference spending suite uses ML-DSA-87 (FIPS 204, category 5) with suite identifier 0x0104; ML-DSA-65 (0x0101) is retired and only read when importing old keys. The output lock binds a domain label, suite and public key using SHA3-256. The repository also contains SLH-DSA adapters. An implemented signature suite alone provides no guarantee of end-to-end quantum security, transaction privacy or secure recovery.
 
 Graysend, stealth addressing and the forward-secret transport transcript remain outside the guarantees of this draft. Treat addresses, balances and network activity as potentially observable. A voice recording, device tone or personal noise signal should never substitute for a spend key. Local control ports belong on trusted machines only.
 

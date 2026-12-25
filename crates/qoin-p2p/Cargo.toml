@@ -8,3 +8,4 @@ rust-version = "1.85"
 [dependencies]
 hex.workspace = true
 qoin-primitives = {path="../../crates/qoin-primitives"}
+qoin-fotr = {path="../../crates/qoin-fotr"}
