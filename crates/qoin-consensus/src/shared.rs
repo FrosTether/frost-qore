@@ -22,6 +22,51 @@ pub fn check_tone(net: Hash, tone: u8) -> R<()> {
     if ok { Ok(()) } else { Err("pick one of the nine solfeggio tones") }
 }
 
+/// The proof's lottery draw, if it meets the share target. Lower is better.
+fn winning_draw(digest: &Hash, weight: u64) -> Option<u64> {
+    let draw = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    (u128::from(draw) < (1u128 << 64) / u128::from(weight)).then_some(draw)
+}
+
+/// Proofs waiting for the next block. When more arrive than fit, the lowest
+/// draws stay. Draws are uniform, so places go in proportion to work done and
+/// not to whoever has the fastest connection. Node policy, not consensus.
+#[derive(Clone, Debug)]
+pub struct Queue<T>(std::collections::BTreeMap<T, u64>);
+
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+impl<T: Ord + Copy> Queue<T> {
+    pub fn contains(&self, proof: &T) -> bool {
+        self.0.contains_key(proof)
+    }
+    /// Returns false when the queue is full of better draws.
+    pub fn offer(&mut self, proof: T, draw: u64, limit: usize) -> bool {
+        if self.0.len() >= limit {
+            let Some((&worst, &d)) = self.0.iter().max_by_key(|(p, d)| (**d, **p)) else { return false };
+            if draw >= d {
+                return false;
+            }
+            self.0.remove(&worst);
+        }
+        self.0.insert(proof, draw);
+        true
+    }
+    pub fn list(&self) -> Vec<T> {
+        self.0.keys().copied().collect()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 impl Share {
     pub fn valid(&self, parent: Hash, height: u64, bits: u64, worker: &mut Worker) -> R<bool> {
         self.valid_on(om_id(), parent, height, bits, worker)
@@ -35,6 +80,17 @@ impl Share {
         bits: u64,
         worker: &mut Worker,
     ) -> R<bool> {
+        Ok(self.draw_on(net, parent, height, bits, worker)?.is_some())
+    }
+    /// As `valid_on`, with the winning draw for ranking.
+    pub fn draw_on(
+        &self,
+        net: Hash,
+        parent: Hash,
+        height: u64,
+        bits: u64,
+        worker: &mut Worker,
+    ) -> R<Option<u64>> {
         if self.owner == EMPTY {
             return Err("empty share owner");
         }
@@ -60,14 +116,14 @@ impl Share {
         };
         let weight = share_work(work(bits).ok_or("share target")?);
         let digest = worker.digest(&challenge, &net)?;
-        let draw = u64::from_be_bytes(digest[..8].try_into().unwrap());
-        Ok(u128::from(draw) < (1u128 << 64) / u128::from(weight))
+        Ok(winning_draw(&digest, weight))
     }
 }
 
 /// A verifier attestation (OM-REHEARSAL only): proof that the owner rebuilt
 /// the parent block's five-minute sine, bound to a share-difficulty RandomX
-/// proof so fake verifiers cost real work. A block's verifiers split its 20%.
+/// proof so fake verifiers cost real work. An owner may add several proofs; the
+/// 20% is split by proofs found over the last 12 blocks (see rewards.rs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Verify {
     pub owner: Hash,
@@ -82,6 +138,10 @@ pub fn sine_digest(wave_seed: &Hash) -> Hash {
 impl Verify {
     /// parent_sine is sine_digest of the parent block's wave seed.
     pub fn valid_on(&self, net: Hash, parent: Hash, parent_sine: Hash, height: u64, bits: u64, worker: &mut Worker) -> R<bool> {
+        Ok(self.draw_on(net, parent, parent_sine, height, bits, worker)?.is_some())
+    }
+    /// As `valid_on`, with the winning draw for ranking.
+    pub fn draw_on(&self, net: Hash, parent: Hash, parent_sine: Hash, height: u64, bits: u64, worker: &mut Worker) -> R<Option<u64>> {
         if self.owner == EMPTY {
             return Err("empty verifier owner");
         }
@@ -104,15 +164,14 @@ impl Verify {
         };
         let weight = share_work(work(bits).ok_or("verify target")?);
         let digest = worker.digest(&challenge, &net)?;
-        let draw = u64::from_be_bytes(digest[..8].try_into().unwrap());
-        Ok(u128::from(draw) < (1u128 << 64) / u128::from(weight))
+        Ok(winning_draw(&digest, weight))
     }
 }
 
 fn canonical_verifiers(v: &[Verify]) -> R<()> {
     if v.len() > MAX_VERIFIERS
         || v.iter().any(|x| x.owner == EMPTY)
-        || v.windows(2).any(|w| w[0].owner >= w[1].owner)
+        || v.windows(2).any(|w| w[0] >= w[1])
     {
         return Err("noncanonical verifiers");
     }
@@ -191,13 +250,13 @@ impl Block {
         }
         out
     }
-    /// One attestation per owner; sorted by owner.
+    /// Sorted by owner then nonce; the same proof never counts twice.
     pub fn include_verifiers(&mut self, mut v: Vec<Verify>) -> R<()> {
         if self.h.magic != REHEARSAL_MAGIC || self.salt != EMPTY {
             return Err("expected unsealed OM-REHEARSAL template");
         }
         v.sort_unstable();
-        v.dedup_by(|a, b| a.owner == b.owner);
+        v.dedup();
         canonical_verifiers(&v)?;
         self.verifiers = v;
         self.h.tx_merkle_root = self.base_root(&self.wave_network());
@@ -251,9 +310,10 @@ impl State {
             return Err("verifiers off this network");
         }
         canonical_verifiers(&b.verifiers)?;
-        let (bits, sine) = (self.bits()?, self.parent_sine());
+        let job = self.proof_job()?.ok_or("no closed search to verify")?;
+        let sine = if job.wave == EMPTY { EMPTY } else { sine_digest(&job.wave) };
         for v in &b.verifiers {
-            if !v.valid_on(self.net, self.parent, sine, self.next, bits, worker)? {
+            if !v.valid_on(self.net, job.parent, sine, job.height, job.bits, worker)? {
                 return Err("invalid verifier proof");
             }
         }
@@ -268,9 +328,12 @@ impl State {
             };
         }
         canonical(&b.shares)?;
-        let bits = self.bits()?;
+        if b.shares.is_empty() {
+            return Ok(());
+        }
+        let job = self.proof_job()?.ok_or("no closed search to share")?;
         for s in &b.shares {
-            if !s.valid_on(self.net, self.parent, self.next, bits, worker)? {
+            if !s.valid_on(self.net, job.parent, job.height, job.bits, worker)? {
                 return Err("invalid share proof");
             }
         }
@@ -281,6 +344,16 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_queue_keeps_the_best_draws() {
+        let mut q = Queue::default();
+        for (proof, draw) in [(1, 50), (2, 90), (3, 70)] {
+            assert!(q.offer(proof, draw, 3));
+        }
+        assert!(!q.offer(4, 95, 3));
+        assert!(q.offer(5, 10, 3));
+        assert_eq!(q.list(), vec![1, 3, 5]);
+    }
     #[test]
     fn shared_block_replay() {
         let start = State::new(om_id());
@@ -336,97 +409,110 @@ mod tests {
             .verify(&Block::parse(&corrupt).unwrap(), &mut worker)
             .is_err());
     }
-    #[test]
-    fn rehearsal_verifiers_take_twenty_percent() {
-        let start = State::new(rehearsal_id());
-        let mut worker = Worker::default();
-        let seal = |b: &mut Block, worker: &mut Worker, net: &Hash| {
-            b.seal([3; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
-            while !worker.valid(&b.h, net).unwrap() {
-                b.h.nonce += 1;
-            }
-        };
-        // Genesis has no parent sine, so no verifier can attest to it.
-        assert_eq!(start.parent_sine(), EMPTY);
-        let mut g = start.template([1; 32], None, 1798761600).unwrap();
-        g.set_tone(7).unwrap();
-        let mut early = g.clone();
-        early.include_verifiers(vec![Verify { owner: [5; 32], nonce: 0 }]).unwrap();
-        seal(&mut early, &mut worker, &start.net);
-        assert!(start.verify(&early, &mut worker).is_err());
-        seal(&mut g, &mut worker, &start.net);
-        let s1 = start.verify(&Block::parse(&g.bytes()).unwrap(), &mut worker).unwrap();
-        assert_eq!(s1.parent_sine(), sine_digest(&g.wave_seed()));
-
-        let mut b = s1.template([1; 32], None, 1798761600 + 300).unwrap();
-        b.set_tone(4).unwrap();
-        let bits = s1.bits().unwrap();
-        let mut v = Verify { owner: [5; 32], nonce: 0 };
-        while !v.valid_on(s1.net, s1.parent, s1.parent_sine(), s1.next, bits, &mut worker).unwrap() {
-            v.nonce += 1;
+    fn seal(b: &mut Block, worker: &mut Worker) {
+        b.seal([3; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
+        while !worker.valid(&b.h, &rehearsal_id()).unwrap() {
+            b.h.nonce += 1;
         }
-        // A proof made against the wrong sine does not count.
-        let mut wrong = Verify { owner: [6; 32], nonce: 0 };
-        while !wrong.valid_on(s1.net, s1.parent, [9; 32], s1.next, bits, &mut worker).unwrap() {
-            wrong.nonce += 1;
-        }
-        let mut bad = b.clone();
-        bad.include_verifiers(vec![v, wrong]).unwrap();
-        seal(&mut bad, &mut worker, &s1.net);
-        if !wrong.valid_on(s1.net, s1.parent, s1.parent_sine(), s1.next, bits, &mut worker).unwrap() {
-            assert_eq!(s1.verify(&bad, &mut worker).err(), Some("invalid verifier proof"));
-        }
-        b.include_verifiers(vec![v, v]).unwrap();
-        assert_eq!(b.verifiers().len(), 1);
-        seal(&mut b, &mut worker, &s1.net);
-        let parsed = Block::parse(&b.bytes()).unwrap();
-        assert_eq!(parsed.bytes(), b.bytes());
-        let s2 = s1.verify(&parsed, &mut worker).unwrap();
-        let fifth = parsed.payout / 5;
-        assert_eq!(s2.coins[&parsed.reward_id([5; 32])].value, fifth);
-        let miner: u64 = s2.coins.values().filter(|c| c.owner == [1; 32]).map(|c| c.value).sum();
-        assert_eq!(miner + fifth, g.payout + parsed.payout);
     }
-    #[test]
-    fn rehearsal_records_each_mints_solfeggio() {
-        let start = State::new(rehearsal_id());
-        let mut worker = Worker::default();
-        let bits = start.bits().unwrap();
-        // A share must name one of the nine tones, and the tone is bound to its proof.
-        let mut share = Share { owner: [2; 32], nonce: 0, tone: 9 };
-        assert!(share.valid_on(start.net, start.parent, 0, bits, &mut worker).is_err());
-        share.tone = 7;
-        while !share.valid_on(start.net, start.parent, 0, bits, &mut worker).unwrap() {
+    /// Seal the next rehearsal block, toned 528 Hz, and apply it.
+    fn step(s: &State, worker: &mut Worker, shares: Vec<Share>, verifiers: Vec<Verify>) -> R<(Block, State)> {
+        let mut b = s.template([1; 32], None, 1798761600 + 300 * s.next)?;
+        b.set_tone(4)?;
+        b.include_shares(shares)?;
+        b.include_verifiers(verifiers)?;
+        seal(&mut b, worker);
+        let parsed = Block::parse(&b.bytes())?;
+        assert_eq!(parsed.bytes(), b.bytes());
+        let next = s.verify(&parsed, worker)?;
+        Ok((parsed, next))
+    }
+    fn find_verify(s: &State, sine: Hash, owner: Hash, mut nonce: u64, worker: &mut Worker) -> Verify {
+        let bits = s.bits().unwrap();
+        loop {
+            let v = Verify { owner, nonce };
+            if v.valid_on(s.net, s.parent, sine, s.next, bits, worker).unwrap() { return v; }
+            nonce += 1;
+        }
+    }
+    fn find_share(s: &State, owner: Hash, tone: u8, worker: &mut Worker) -> Share {
+        let mut share = Share { owner, nonce: 0, tone };
+        while !share.valid_on(s.net, s.parent, s.next, s.bits().unwrap(), worker).unwrap() {
             share.nonce += 1;
         }
-        let mut b = start.template([1; 32], None, 1798761600).unwrap();
-        b.include_shares(vec![share]).unwrap();
-        assert!(b.set_tone(9).is_err());
-        let mut untoned = b.clone();
-        b.set_tone(4).unwrap();
-        for blk in [&mut b, &mut untoned] {
-            blk.seal([3; 32], qoin_primitives::tape_b::WaveHalf::full(blk.wave_seed(), false));
-            while !worker.valid(&blk.h, &start.net).unwrap() {
-                blk.h.nonce += 1;
-            }
+        share
+    }
+    #[test]
+    fn icelinkers_take_twenty_percent_by_proofs() {
+        let mut worker = Worker::default();
+        let s0 = State::new(rehearsal_id());
+        // Genesis has no parent sine and no closed search, so nothing can attest to it.
+        assert_eq!(s0.parent_sine(), EMPTY);
+        assert!(step(&s0, &mut worker, vec![], vec![Verify { owner: [5; 32], nonce: 0 }]).is_err());
+        let (b0, s1) = step(&s0, &mut worker, vec![], vec![]).unwrap();
+        assert_eq!(s1.parent_sine(), sine_digest(&b0.wave_seed()));
+        // Found while block 1 is being made, paid by block 2.
+        let sine = s1.parent_sine();
+        let one = find_verify(&s1, sine, [5; 32], 0, &mut worker);
+        let two = find_verify(&s1, sine, [5; 32], one.nonce + 1, &mut worker);
+        let other = find_verify(&s1, sine, [6; 32], 0, &mut worker);
+        assert!(step(&s1, &mut worker, vec![], vec![one]).is_err());
+        let (b1, s2) = step(&s1, &mut worker, vec![], vec![]).unwrap();
+        // A proof made against the wrong sine does not count.
+        let mut wrong = find_verify(&s1, [9; 32], [7; 32], 0, &mut worker);
+        while wrong.valid_on(s1.net, s1.parent, sine, s1.next, s1.bits().unwrap(), &mut worker).unwrap() {
+            wrong = find_verify(&s1, [9; 32], [7; 32], wrong.nonce + 1, &mut worker);
         }
-        // The winner's tone is required on this network.
-        assert!(start.verify(&untoned, &mut worker).is_err());
-        let parsed = Block::parse(&b.bytes()).unwrap();
-        assert_eq!((parsed.tone, parsed.shares()[0].tone), (4, 7));
-        assert_eq!(SOLFEGGIO[usize::from(parsed.tone)], 528);
-        start.verify(&parsed, &mut worker).unwrap();
+        assert_eq!(step(&s2, &mut worker, vec![], vec![wrong]).err(), Some("invalid verifier proof"));
+        // The same proof twice counts once; two different ones count twice.
+        let (b2, s3) = step(&s2, &mut worker, vec![], vec![two, one, one, other]).unwrap();
+        assert_eq!(b2.verifiers().len(), 3);
+        let fifth = b2.payout / 5;
+        let pay = |b: &Block, s: &State, o: u8| s.coins.get(&b.reward_id([o; 32])).map_or(0, |c| c.value);
+        assert!((pay(&b2, &s3, 5) as i64 - (fifth * 2 / 3) as i64).abs() <= 1);
+        assert_eq!(pay(&b2, &s3, 5) + pay(&b2, &s3, 6), fifth);
+        // They can't be replayed into the next block, but the window still pays them.
+        assert!(step(&s3, &mut worker, vec![], vec![one]).is_err());
+        let (b3, s4) = step(&s3, &mut worker, vec![], vec![]).unwrap();
+        assert_eq!(pay(&b3, &s4, 5) + pay(&b3, &s4, 6), b3.payout / 5);
+        assert_eq!(s4.issued, b0.payout + b1.payout + b2.payout + b3.payout);
+        assert_eq!((b0.payout, b1.payout), (3_133_703_149, 3_133_699_505));
+    }
+    #[test]
+    fn listeners_are_paid_for_the_round_they_mined_in() {
+        let mut worker = Worker::default();
+        let s0 = State::new(rehearsal_id());
+        // A share must name one of the nine tones, and the tone is bound to its proof.
+        let nine = Share { owner: [2; 32], nonce: 0, tone: 9 };
+        assert!(nine.valid_on(s0.net, s0.parent, 0, s0.bits().unwrap(), &mut worker).is_err());
+        let share = find_share(&s0, [2; 32], 7, &mut worker);
+        // Too early for the block being made, and paid by the one after.
+        assert!(step(&s0, &mut worker, vec![share], vec![]).is_err());
+        let (_, s1) = step(&s0, &mut worker, vec![], vec![]).unwrap();
+        let (b1, s2) = step(&s1, &mut worker, vec![share], vec![]).unwrap();
+        assert!(s2.coins.contains_key(&b1.reward_id([2; 32])));
+        assert!(step(&s2, &mut worker, vec![share], vec![]).is_err());
+        assert_eq!((b1.tone, b1.shares()[0].tone), (4, 7));
+        assert_eq!(SOLFEGGIO[usize::from(b1.tone)], 528);
         // Changing a recorded tone after mining breaks the block.
-        let mut moved = parsed.clone();
+        let mut moved = b1.clone();
         moved.tone = 5;
-        assert!(start.verify(&moved, &mut worker).is_err());
+        assert!(s1.verify(&moved, &mut worker).is_err());
         // Header 104, winner 32, payout 8, salt 32, count 1, owner 32, nonce 8: share tone.
-        let mut raw = parsed.bytes();
+        let mut raw = b1.bytes();
         assert_eq!((raw[217], raw[218]), (7, 4));
         raw[217] = 1;
-        assert!(start.verify(&Block::parse(&raw).unwrap(), &mut worker).is_err());
-        // Other networks carry no tone.
+        assert!(s1.verify(&Block::parse(&raw).unwrap(), &mut worker).is_err());
+        // The winner's tone is required on this network, and carried on no other.
+        let mut untoned = s0.template([1; 32], None, 1798761600).unwrap();
+        assert!(untoned.set_tone(9).is_err());
+        seal(&mut untoned, &mut worker);
+        assert!(s0.verify(&untoned, &mut worker).is_err());
         assert!(check_tone(om_id(), 4).is_err());
         assert!(check_tone(om_id(), NO_TONE).is_ok());
+    }
+    #[test]
+    fn a_full_block_fits_the_size_limit() {
+        assert!(104 + 32 + 8 + 32 + 1 + MAX_SHARES * 41 + 1 + 1 + MAX_VERIFIERS * 40 + 7333 <= MAX_BLOCK_BYTES);
     }
 }

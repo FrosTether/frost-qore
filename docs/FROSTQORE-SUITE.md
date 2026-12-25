@@ -17,17 +17,17 @@ frost-qore is the home of the one FrostQoin chain. `main` starts as an unchanged
 
 ## What this branch adds
 
-1. **OM-REHEARSAL network.** The shared-reward rules (13.37013370 first subsidy, 80% share pool, 20% sealer bonus, 12-track window, 60-block maturity) existed in consensus, but no node could open them. `qoin-node DATA PORT OM-REHEARSAL` now runs them privately on network id `SHA3-256("QOIN/OM-REHEARSAL/v1/zero-value" ‖ OM id)` with header magic `QOMR`. Its blocks, shares and coins never verify on the OM anchor or QOIN mainnet. This is a new design choice, not recovered history.
+1. **OM-REHEARSAL network.** The shared-reward rules (80% share pool, 20% bonus, 12-track window, 60-block maturity) existed in consensus, but no node could open them. `qoin-node DATA PORT OM-REHEARSAL` now runs them privately on network id `SHA3-256("QOIN/OM-REHEARSAL/v2-fair-launch/zero-value" ‖ OM id)` with header magic `QOMR`. Its blocks, shares and coins never verify on the OM anchor or QOIN mainnet. This is a new design choice, not recovered history. It now runs the [fair launch rules](FAIR-LAUNCH.md): a 31.33703149 first reward that declines every block, and 20% to [icelinkers](VERIFIERS.md).
 2. **Restart and recovery (review blockers 1 and 4).** Reloading stored blocks no longer needs the old QTST receipts folder or a correct clock. A missing receipt is rebuilt from the header time, consensus still checks proof, Part A and 300 s spacing, and an early forged receipt is still refused. Moving a balance to a new machine is: copy the wallet backup and the `.blk` files, then start the node.
 3. **Tape B record (review blocker 3).** Record version 1 hashed only the first second, which is the shared 40 Hz sync, so the PCM digest was the same for every seed. Version 2 binds the Part A and Part B digests of the full five minutes. Tape B is not consensus data, so no network id changes. Old tape values will differ after upgrade.
-4. **One reward schedule (review blocker 5).** Owner's pick: 13.37013370 over 73 epochs on every network, cap 33,000,000.08241991. QTST moves to v5 with a new network id; v4 data is retired and refused.
+4. **One reward schedule (review blocker 5).** Owner's pick: 13.37013370 over 73 epochs on every network except OM-REHEARSAL, cap 33,000,000.08241991. QTST moves to v5 with a new network id; v4 data is retired and refused.
 5. **IceLynx** for the shared networks, and **FrostWeaver `--share`** for any shared network.
 
 ## Public port and peers
 
 Two optional settings on `qoin-node`, both refused on QTST and QOIN-RC:
 
-- `QOIN_PUBLIC_ADDR=0.0.0.0:47101` opens a second port that answers only `status get tape balance coins resolve handle qlc reveal share-job share submit`. Mining rounds (`template`, `seal`, `finish`) stay on loopback. At most 16 public connections at once. Blocks and shares sent here get the same validation as local ones.
+- `QOIN_PUBLIC_ADDR=0.0.0.0:47101` opens a second port that answers only `status get tape balance coins resolve handle qlc reveal share-job share submit verify-job verify pool`. Mining rounds (`template`, `seal`, `finish`) stay on loopback. At most 16 public connections at once. Blocks and shares sent here get the same validation as local ones.
 - `QOIN_PEERS=host:port,host:port` makes the node look at each peer's public port every 20 seconds and pull its blocks when the peer's chain has more work.
 
 `icelynx`, `qoinlocker balance/coins/resolve` and `frostweaver ... --share` accept `HOST:PORT` in place of a port. Full block rounds still use the local port.
@@ -53,7 +53,7 @@ Nothing here launches mainnet, creates a genesis for OM or QOIN, or opens a publ
 
 ## Phones and see.finux.tech
 
-- **Qoin.me APK** (Check balance) and **QoinWeaver APK** (share miner) are built by the `android-apks` CI job and uploaded as the `frostqoin-android-apks` artifact. Each build has its own signing key, so Android will refuse to update over an earlier install: back up the wallet (.qme) before uninstalling.
+- **Qoin.me APK** (Check balance) and **FrostWeaver APK** (listen and mine, connects to Qoin.me) are built by the `android-apks` CI job and uploaded as the `frostqoin-android-apks` artifact. Each build has its own signing key, so Android will refuse to update over an earlier install: back up the wallet (.qme) before uninstalling.
 - Both apps need a node with a public port on a shared-reward network. `deploy/frost-qore-rehearsal.service` runs OM-REHEARSAL with public port 47101 next to the existing QOIN-RC node. Not installed by the deploy workflow.
 - `deploy/icelynx-web.service` runs `icelynx --http 127.0.0.1:8088 35534`; a Cloudflare Tunnel would publish it as see.finux.tech. Not installed or published yet.
 

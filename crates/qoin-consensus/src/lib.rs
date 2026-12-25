@@ -1,7 +1,7 @@
 //! QDEV and private QTST. One optional spend per block. All amounts are atoms.
 pub mod rewards;
 mod shared;
-pub use shared::{check_tone, sine_digest, Share, Verify, NO_TONE, SOLFEGGIO};
+pub use shared::{check_tone, sine_digest, Queue, Share, Verify, NO_TONE, SOLFEGGIO};
 use qoin_crypto::{check, lock, public, sign, Secret, ML};
 pub use qoin_pow::Worker as Verifier;
 use qoin_pow::{decode, encode, Worker, BITS, FLOOR, START};
@@ -383,7 +383,21 @@ pub struct State {
     window: rewards::Window,
     /// Wave seed of the parent block; verifiers prove they rebuilt its sine.
     parent_wave: Hash,
+    /// OM-REHEARSAL: the search that ended with the parent block. This block
+    /// carries the shares and verifier proofs found during it.
+    closed: Option<ProofJob>,
 }
+/// What a share or verifier proof was mined against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProofJob {
+    pub parent: Hash,
+    pub height: u64,
+    pub bits: u64,
+    /// Wave seed of `parent`; EMPTY when it has none.
+    pub wave: Hash,
+}
+/// Largest block: 32 shares, 32 verifier proofs and one payment.
+pub const MAX_BLOCK_BYTES: usize = 10_240;
 impl State {
     pub fn new(net: Hash) -> Self {
         Self {
@@ -399,6 +413,7 @@ impl State {
             first_time: 0,
             window: rewards::Window::default(),
             parent_wave: EMPTY,
+            closed: None,
         }
     }
     fn magic(&self) -> [u8; 4] {
@@ -440,6 +455,16 @@ impl State {
                 .max(U256::from_be_bytes(decode(FLOOR).unwrap()))
                 .to_be_bytes(),
         ))
+    }
+    /// The search running now, on top of the current tip.
+    pub fn open_job(&self) -> R<ProofJob> {
+        Ok(ProofJob { parent: self.parent, height: self.next, bits: self.bits()?, wave: self.parent_wave })
+    }
+    /// The search whose proofs the next block may carry. On OM-REHEARSAL that
+    /// is the one the tip just closed, so work done during a block's whole
+    /// five minutes is paid by the block after it.
+    pub fn proof_job(&self) -> R<Option<ProofJob>> {
+        if self.net == rehearsal_id() { Ok(self.closed) } else { self.open_job().map(Some) }
     }
     fn window_ok(&self, t: &Payment) -> R<()> {
         if t.input == EMPTY && t.anchor.is_some() {
@@ -531,6 +556,9 @@ impl State {
         Ok(())
     }
     fn subsidy(&self) -> u64 {
+        if self.net == rehearsal_id() {
+            return fair::subsidy_atoms(self.next, self.issued);
+        }
         if monetary_network(self.net) {
             mainnet::block_subsidy_atoms(self.next)
         } else {
@@ -590,8 +618,11 @@ impl State {
         if shared_network(self.net) {
             let owners: Vec<_> = b.shares().iter().map(|s| s.owner).collect();
             let verifiers: Vec<_> = b.verifiers().iter().map(|v| v.owner).collect();
-            let outputs = next.window.advance(
-                b.miner, work(h.compact_target_u64).ok_or("target")?, &owners, &verifiers, b.payout,
+            let weight = work(h.compact_target_u64).ok_or("target")?;
+            let proof_bits = self.proof_job()?.map_or(h.compact_target_u64, |j| j.bits);
+            let proof_weight = rewards::share_work(work(proof_bits).ok_or("target")?);
+            let outputs = next.window.advance_with(
+                b.miner, weight, proof_weight, &owners, &verifiers, b.payout,
             )?;
             let unlock = self.next.checked_add(mainnet::COINBASE_MATURITY).ok_or("height overflow")?;
             for (owner, value) in outputs {
@@ -611,7 +642,12 @@ impl State {
                     .ok_or("height overflow")?,
             )?
         }
-        next.issued = if monetary_network(self.net) {
+        next.issued = if self.net == rehearsal_id() {
+            if self.next == 0 && b.tx.is_some() {
+                return Err("genesis transaction");
+            }
+            self.issued.checked_add(subsidy).filter(|v| *v <= MAX_SUPPLY_ATOMS)
+        } else if monetary_network(self.net) {
             if self.next == 0 && b.tx.is_some() {
                 return Err("genesis transaction");
             }
@@ -630,6 +666,7 @@ impl State {
         {
             return Err("supply conservation");
         }
+        next.closed = (self.net == rehearsal_id()).then_some(self.open_job()?);
         next.parent = h.block_id();
         next.parent_wave = b.wave_seed();
         next.chainwork = self

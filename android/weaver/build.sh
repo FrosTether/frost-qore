@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build QoinWeaver.apk: the frostweaver share miner as a native binary plus a small UI.
+# Build FrostWeaver.apk: the frostweaver listener and miner as a native binary plus a small UI.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${ANDROID_JAR:?platform 35 android.jar}" "${STORE:?signing keystore}" "${STORE_PASS:?password in environment}" "${WEAVER_BIN:?frostweaver built for aarch64-linux-android}"
@@ -16,7 +16,7 @@ aapt2 compile --dir ../res -o "$tmp/res.zip"
 aapt2 link -I "$ANDROID_JAR" --manifest AndroidManifest.xml -o "$tmp/base.apk" "$tmp/res.zip"
 (cd "$tmp/app" && zip -q "$tmp/base.apk" classes.dex lib/"$abi"/*.so)
 zipalign -P 16 -f 4 "$tmp/base.apk" "$tmp/aligned.apk"
-output=out/QoinWeaver.apk
+output=out/FrostWeaver.apk
 apksigner sign --ks "$STORE" --ks-pass env:STORE_PASS --v4-signing-enabled false --out "$output" "$tmp/aligned.apk"
 apksigner verify --verbose "$output"
 zipalign -c -P 16 4 "$output"

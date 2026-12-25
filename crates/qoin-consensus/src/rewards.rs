@@ -4,17 +4,57 @@ type Owner = [u8; 32];
 type Weights = BTreeMap<Owner, u64>;
 pub const TRACKS: usize = 12;
 pub const MAX_SHARES: usize = 32;
-/// Verifier attestations per block (OM-REHEARSAL only).
-pub const MAX_VERIFIERS: usize = 16;
+/// Verifier (icelinker) proofs per block (OM-REHEARSAL only).
+pub const MAX_VERIFIERS: usize = 32;
 
+/// Work found by listeners and by verifiers over the last 12 blocks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Window(VecDeque<Weights>);
+pub struct Window {
+    miners: VecDeque<Weights>,
+    verifiers: VecDeque<Weights>,
+}
+
+/// Total weight per owner over a window.
+fn total_weights(rows: &VecDeque<Weights>) -> Weights {
+    let mut out = Weights::new();
+    for row in rows {
+        for (&owner, &weight) in row {
+            *out.entry(owner).or_default() += weight;
+        }
+    }
+    out
+}
+
+/// Split `pool` atoms in proportion to weight. Aggregates per owner before
+/// rounding, then hands out leftover atoms by largest remainder and ascending
+/// lock bytes. `weights` must not be empty.
+fn split(pool: u64, mut weights: Weights) -> Weights {
+    // At most 12 * 33 * (2^32 - 1) weight units. Products fit u128.
+    let sum = u128::from(weights.values().sum::<u64>());
+    let mut left = pool;
+    let mut rank = Vec::new();
+    for (&owner, value) in &mut weights {
+        let product = u128::from(pool) * u128::from(*value);
+        *value = (product / sum) as u64;
+        left -= *value;
+        rank.push((std::cmp::Reverse(product % sum), owner));
+    }
+    rank.sort_unstable();
+    for (_, owner) in rank.into_iter().take(left as usize) {
+        *weights.get_mut(&owner).unwrap() += 1;
+    }
+    weights
+}
 
 impl Window {
     // A block proof contributes its normal work. Additional shares have
     // their own lower difficulty. Neither share count nor luck adds chainwork.
-    // The 20% bonus goes to the block's verifiers in equal parts when it has
-    // any (they rebuilt the parent block's sine), otherwise to the winner.
+    //
+    // The 20% goes to verifiers in proportion to the proofs they found over the
+    // same 12-block window. Every proof costs the same work, so one lock with
+    // ten proofs earns exactly what ten locks with one proof each earn. A miner
+    // who leaves verifiers out of a block does not gain the 20%: it still goes
+    // to the window's verifiers. Only a window with none pays it to the winner.
     pub fn advance(
         &mut self,
         winner: Owner,
@@ -23,8 +63,24 @@ impl Window {
         verifiers: &[Owner],
         total: u64,
     ) -> Result<Weights, &'static str> {
+        self.advance_with(winner, work, share_work(work), shares, verifiers, total)
+    }
+
+    /// `proof_work` is the weight of one share or verifier proof. It differs
+    /// from share_work(work) when the proofs were found at another height.
+    pub fn advance_with(
+        &mut self,
+        winner: Owner,
+        work: u64,
+        proof_work: u64,
+        shares: &[Owner],
+        verifiers: &[Owner],
+        total: u64,
+    ) -> Result<Weights, &'static str> {
         if work == 0
             || work > u32::MAX as u64
+            || proof_work == 0
+            || proof_work > u32::MAX as u64
             || shares.len() > MAX_SHARES
             || verifiers.len() > MAX_VERIFIERS
             || winner == [0; 32]
@@ -35,50 +91,30 @@ impl Window {
         }
         let mut row = BTreeMap::from([(winner, work)]);
         for &owner in shares {
-            *row.entry(owner).or_default() += share_work(work);
+            *row.entry(owner).or_default() += proof_work;
         }
-        if self.0.len() == TRACKS {
-            self.0.pop_front();
+        let mut seen = Weights::new();
+        for &owner in verifiers {
+            *seen.entry(owner).or_default() += proof_work;
         }
-        self.0.push_back(row);
-        let mut weights = Weights::new();
-        for track in &self.0 {
-            for (&owner, &weight) in track {
-                *weights.entry(owner).or_default() += weight;
+        for (rows, row) in [(&mut self.miners, row), (&mut self.verifiers, seen)] {
+            if rows.len() == TRACKS {
+                rows.pop_front();
             }
+            rows.push_back(row);
         }
-        // At most 12 * 33 * (2^32 - 1) weight units. Products fit u128.
-        let sum = u128::from(weights.values().sum::<u64>());
         let bonus = total / 5;
-        let pool = total - bonus;
-        let mut left = pool;
-        let mut rank = Vec::new();
-        for (&owner, value) in &mut weights {
-            let product = u128::from(pool) * u128::from(*value);
-            *value = (product / sum) as u64;
-            left -= *value;
-            rank.push((std::cmp::Reverse(product % sum), owner));
-        }
-        // Largest remainder, then ascending lock bytes. Aggregate before rounding.
-        rank.sort_unstable();
-        for (_, owner) in rank.into_iter().take(left as usize) {
-            *weights.get_mut(&owner).unwrap() += 1;
-        }
-        let mut paid: Vec<Owner> = verifiers.to_vec();
-        paid.sort_unstable();
-        paid.dedup();
-        if paid.is_empty() {
-            *weights.entry(winner).or_default() += bonus;
+        let mut paid = split(total - bonus, total_weights(&self.miners));
+        let checked = total_weights(&self.verifiers);
+        if checked.is_empty() {
+            *paid.entry(winner).or_default() += bonus;
         } else {
-            // Equal parts; the remainder goes one atom each in ascending lock order.
-            let each = bonus / paid.len() as u64;
-            let extra = (bonus % paid.len() as u64) as usize;
-            for (i, owner) in paid.iter().enumerate() {
-                *weights.entry(*owner).or_default() += each + u64::from(i < extra);
+            for (owner, value) in split(bonus, checked) {
+                *paid.entry(owner).or_default() += value;
             }
         }
-        weights.retain(|_, v| *v != 0);
-        Ok(weights)
+        paid.retain(|_, v| *v != 0);
+        Ok(paid)
     }
 }
 
@@ -113,16 +149,38 @@ mod tests {
         );
     }
     #[test]
-    fn verifiers_take_the_bonus() {
-        // 80% pool as before; the 20% (267,402,674) goes to the verifiers, not the winner.
-        let got = Window::default().advance(A, 8, &[B, B, B, C, C, D], &[C, D, D], 1_337_013_370).unwrap();
-        assert_eq!(got.values().sum::<u64>(), 1_337_013_370);
+    fn verifiers_split_the_bonus_by_work() {
+        // 80% pool as before; the 20% (267,402,674) is split by proofs: C one, D two.
+        let total = 1_337_013_370;
+        let got = Window::default().advance(A, 8, &[B, B, B, C, C, D], &[C, D, D], total).unwrap();
+        assert_eq!(got.values().sum::<u64>(), total);
         assert_eq!(got[&B], 320883209);
-        assert_eq!(got[&A], 695246952 - 1_337_013_370 / 5);
-        assert_eq!(got[&C], 213922139 + 133701337);
-        assert_eq!(got[&D], 106961070 + 133701337);
+        assert_eq!(got[&A], 695246952 - total / 5);
+        assert_eq!(got[&C], 213922139 + 89134225);
+        assert_eq!(got[&D], 106961070 + 178268449);
         assert!(Window::default().advance(A, 8, &[], &[[0; 32]], 10).is_err());
-        assert!(Window::default().advance(A, 8, &[], &[B; 17], 10).is_err());
+        assert!(Window::default().advance(A, 8, &[], &[B; 33], 10).is_err());
+    }
+    #[test]
+    fn extra_identities_earn_nothing_extra() {
+        // One honest verifier with 8 proofs against someone with 8 proofs under 8 names.
+        let names: Vec<Owner> = (10..18).map(|i| [i; 32]).collect();
+        let mut proofs = vec![B; 8];
+        proofs.extend(&names);
+        let got = Window::default().advance(A, 8, &[], &proofs, 1_600_000).unwrap();
+        assert_eq!(got[&B], 160_000);
+        assert_eq!(names.iter().map(|n| got[n]).sum::<u64>(), 160_000);
+    }
+    #[test]
+    fn leaving_verifiers_out_does_not_pay_the_miner() {
+        let mut w = Window::default();
+        w.advance(A, 8, &[], &[B], 1_000).unwrap();
+        for _ in 1..TRACKS {
+            let got = w.advance(A, 8, &[], &[], 1_000).unwrap();
+            assert_eq!((got[&A], got[&B]), (800, 200));
+        }
+        // With no proof in 12 blocks there is no verifier left to pay.
+        assert_eq!(w.advance(A, 8, &[], &[], 1_000).unwrap(), BTreeMap::from([(A, 1_000)]));
     }
     #[test]
     fn branch_expiry_and_difficulty() {
@@ -150,7 +208,7 @@ mod tests {
         for i in 0..128u64 {
             let total = [0, 1, 4, 5, 51, 1_337_013_370, 11_098_978_495, u64::MAX][i as usize % 8];
             let pay = w
-                .advance([i as u8 + 1; 32], u32::MAX as u64, &[B; 32], &[], total)
+                .advance([i as u8 + 1; 32], u32::MAX as u64, &[B; 32], &[C; 32], total)
                 .unwrap();
             assert_eq!(
                 pay.values().map(|v| u128::from(*v)).sum::<u128>(),

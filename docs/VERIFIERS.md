@@ -1,19 +1,37 @@
-# Verifier rewards (OM-REHEARSAL)
+# Icelinker (verifier) rewards on OM-REHEARSAL
 
-On the OM-REHEARSAL network a block's 20% bonus goes to its verifier nodes instead of the miner who sealed it. The 80% pool is unchanged: it splits across the block proofs and shares of the last 12 blocks.
+20% of each block goes to icelinkers: nodes that rebuild a block's five-minute sine and prove it. The other 80% goes to listeners' mining shares. Leaving a node switched on earns nothing.
 
-A verifier rebuilds the parent block's five-minute sine (the canonical Tape B waveform of its wave seed) and binds it to a RandomX proof at share difficulty:
+## The proof
+
+An icelinker rebuilds the canonical Tape B waveform of the tip's wave seed and binds it to a RandomX proof at share difficulty:
 
 ```
 challenge.tx_merkle_root = SHA3-256("QOIN/VERIFY/1" ‖ network ‖ owner ‖ pcm_digest(parent wave seed))
 ```
 
-The other header fields match a share challenge (REHEARSAL_MAGIC, height, parent, target, nonce). A block carries up to 16 attestations, one per owner, sorted by owner, serialized after the shares as a count byte and 40-byte entries, and committed in the coinbase root under `QOIN/VERIFIED/1`. Every node checks each attestation against its own copy of the parent's sine.
+The other header fields match a share challenge (REHEARSAL_MAGIC, height, parent, target, nonce). A block carries up to 32 proofs, sorted by owner then nonce, as a count byte and 40-byte entries, committed in the coinbase root under `QOIN/VERIFIED/1`. Every node checks each proof against its own copy of the sine.
 
-The 20% is split equally among the block's verifiers, one atom of remainder each in ascending lock order. A block with no verifiers pays the 20% to its miner, as before. There are no verifiers at height 0.
+## Which block pays
 
-Node commands (public port): `verify-job` returns `PARENT HEIGHT BITS SINE`; `verify PARENT OWNER NONCE` checks and queues an attestation for the next template. `frostweaver HOST:PORT LOCK --verify` rebuilds the sine itself, compares it with the node's, finds a proof and submits it.
+A block's contents are fixed before its five minutes start. So the shares and proofs found **during** block N's round are carried by block N+1, for listeners and icelinkers alike. Block 0 can carry neither. Block 1 can carry shares but no icelinker proofs, because there was no sine to check during block 0.
 
-A verifier could copy the sine digest from another node instead of rebuilding it. The RandomX work is what keeps fake verifiers from being free.
+## The split
 
-This changes the OM-REHEARSAL block format. Start rehearsal nodes with fresh data.
+The 20% is split in proportion to proofs found over the last 12 blocks, like the 80%.
+
+- One address with ten proofs earns what ten addresses with one proof each earn. Extra identities gain nothing.
+- A miner who leaves icelinkers out does not get their 20%. It still goes to the icelinkers of the last 12 blocks. The miner gets it only when none of those blocks has a proof.
+- When more proofs arrive than fit, a node keeps the 32 lowest draws instead of the first 32 to arrive, so a faster connection does not help. This is node policy, not a consensus rule.
+
+Nodes that follow each other also copy each other's waiting shares and proofs (`pool`), so people connected to either node get paid.
+
+## Commands
+
+`verify-job` returns `PARENT HEIGHT BITS SINE`; `verify PARENT OWNER NONCE` checks and queues a proof. `frostweaver HOST:PORT ADDRESS --icelink` keeps going; `--verify` does it once.
+
+## Known limits
+
+- A cheat could copy the sine digest from another node instead of rebuilding it. The RandomX work still has to be done.
+- Whoever makes a block chooses which waiting proofs go in it. The 12-block window limits what leaving someone out gains, but does not remove it.
+- This changes the OM-REHEARSAL rules and its network id. Start nodes with fresh data.

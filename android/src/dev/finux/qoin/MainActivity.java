@@ -30,6 +30,8 @@ public final class MainActivity extends Activity {
     private AudioTrack sound;
     private boolean busy, active;
     private int epoch;
+    /** Token of a pending FrostWeaver request for the public address, or null. */
+    private String weaver;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final Runnable expire=()->home("Locked after inactivity.");
     @Override public void onCreate(Bundle b){
@@ -38,7 +40,22 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
         vault=new Vault(getNoBackupFilesDir());
+        ask(getIntent());
         home("");
+    }
+    @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);ask(i);if(!busy)home("");}
+    void ask(Intent i){
+        if(i==null || !"dev.finux.qoin.CONNECT".equals(i.getAction()))return;
+        String t=i.getStringExtra("token");
+        i.setAction(Intent.ACTION_MAIN);
+        weaver=t!=null && t.matches("[0-9a-f]{32}")?t:null;
+    }
+    /** Send the public lock, and nothing else, straight to FrostWeaver. */
+    void share(){
+        Intent i=new Intent("dev.finux.qoin.CONNECT").setClassName("dev.finux.qoin.weaver","dev.finux.qoin.weaver.MainActivity");
+        i.putExtra("token",weaver).putExtra("lock",primary);
+        weaver=null;
+        try{startActivity(i);}catch(ActivityNotFoundException e){home("FrostWeaver isn't installed.");}
     }
     @Override protected void onResume(){super.onResume();active=true;}
     @Override protected void onPause(){
@@ -133,6 +150,7 @@ public final class MainActivity extends Activity {
         boolean exists=vault.vault.exists();
         if(!msg.isEmpty())txt(msg,16,GOLD,18);
         page.addView(new Signal(),new LinearLayout.LayoutParams(-1,dp(msg.isEmpty()?94:42)));
+        if(weaver!=null)txt("FrostWeaver wants your public address so it can pay you. "+(exists?"Unlock your wallet to choose.":"Create or restore a wallet first."),16,GOLD,12);
         title("FrostQoin wallet");
         txt("voluntaryistj.qoin.me",19,CYAN,4);
         note("Local profile  ·  Name registration pending");
@@ -255,6 +273,11 @@ public final class MainActivity extends Activity {
     void details(String[] locks,int mode){
         start();primary=locks[0];timer();
         title(mode==CHECK?"Backup verified":mode==IMPORT?"Wallet restored":mode==1?"Wallet created":"FrostQoin wallet");
+        if(weaver!=null){
+            note("FrostWeaver wants to pay your mining rewards to this wallet. It gets your public address only, never your keys.");
+            action("Share my address with FrostWeaver",true,this::share);
+            action("Don't share",false,()->{weaver=null;details(locks,mode);});
+        }
         if(mode==CHECK)note("The file matches this wallet. All encrypted keys were verified.");
         else if(mode==1)note("Save a backup now. Uninstalling without one can permanently erase your keys.");
         if(locks.length==6){

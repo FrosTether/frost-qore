@@ -8,75 +8,144 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args().collect();
-    if !(4..=5).contains(&args.len()) {
-        return Err("frostweaver [HOST:]PORT LOCK COUNT|--share [HZ]|--verify [PAYMENT_FILE]   (QOIN_TONE=HZ names the winner's solfeggio on OM-REHEARSAL)".into());
+type R<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn random_nonce() -> R<u64> {
+    let mut nonce = [0u8; 8];
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut nonce)?;
+    Ok(u64::from_le_bytes(nonce))
+}
+
+fn network(port: &str) -> R<qoin_primitives::Hash> {
+    Ok(parse_hash(rpc(port, "status")?.split_whitespace().nth(1).ok_or("network")?)?)
+}
+
+/// Search with `step` until it finds a proof (true) or the node's job changes (false).
+fn search(port: &str, command: &str, job: &str, mut step: impl FnMut() -> R<bool>) -> R<bool> {
+    let mut poll = Instant::now();
+    while !step()? {
+        if poll.elapsed() >= Duration::from_secs(2) {
+            if rpc(port, command)? != job {
+                return Ok(false);
+            }
+            poll = Instant::now();
+        }
     }
-    let port = args[1].as_str();
-    if args[3] == "--share" {
-        let owner = parse_hash(&args[2])?;
-        let status = rpc(port, "status")?;
-        let net = parse_hash(status.split_whitespace().nth(1).ok_or("network")?)?;
+    Ok(true)
+}
+
+/// Run `round` once, or keep going through new blocks and lost connections.
+/// Pause between proofs so a finished set of 32 does not flood the node.
+fn repeat(forever: bool, mut round: impl FnMut() -> R<bool>) -> R<()> {
+    loop {
+        match round() {
+            Ok(true) if !forever => return Ok(()),
+            Ok(false) if !forever => return Err("the chain moved on; try again".into()),
+            Err(e) if !forever => return Err(e),
+            Ok(_) => sleep(Duration::from_millis(250)),
+            Err(e) => {
+                println!("waiting: {e}");
+                sleep(Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+/// Listener shares: they split 80% of each reward.
+fn share(port: &str, lock: &str, hz: Option<&str>, forever: bool) -> R<()> {
+    let owner = parse_hash(lock)?;
+    let tone = match hz {
+        Some(hz) => qoin_consensus::SOLFEGGIO.iter().position(|t| t.to_string() == hz).ok_or("pick one of the nine solfeggio tones in Hz")? as u8,
+        None => qoin_consensus::NO_TONE,
+    };
+    let tail = hz.map_or(String::new(), |hz| format!(" {hz}"));
+    let mut worker = Worker::default();
+    repeat(forever, || {
+        let net = network(port)?;
         if !qoin_consensus::shared_network(net) {
             return Err("node is not on a shared-reward network".into());
         }
         let job = rpc(port, "share-job")?;
         let fields: Vec<_> = job.split_whitespace().collect();
-        let [parent, height, bits] = fields.as_slice() else { return Err("invalid share job".into()); };
-        let mut nonce = [0u8;8];
-        std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut nonce)?;
-        let tone_hz = args.get(4).cloned();
-        let tone = match &tone_hz {
-            Some(hz) => qoin_consensus::SOLFEGGIO.iter().position(|&t| t.to_string() == *hz).ok_or("pick one of the nine solfeggio tones in Hz")? as u8,
-            None => qoin_consensus::NO_TONE,
-        };
-        let mut share = qoin_consensus::Share { owner, nonce: u64::from_le_bytes(nonce), tone };
-        let mut worker = Worker::default();
+        let [parent, height, bits] = fields.as_slice() else { return Err("invalid share job".into()) };
         let (tip, index, target) = (parse_hash(parent)?, height.parse()?, bits.parse()?);
-        let mut poll = Instant::now();
-        while !share.valid_on(net, tip, index, target, &mut worker)? {
-            share.nonce = share.nonce.checked_add(1).ok_or("nonce exhausted")?;
-            if poll.elapsed() >= Duration::from_secs(2) {
-                if rpc(port, "share-job")? != job {return Err("stale share job".into());}
-                poll = Instant::now();
-            }
+        let mut share = qoin_consensus::Share { owner, nonce: random_nonce()?, tone };
+        let found = search(port, "share-job", &job, || {
+            let ok = share.valid_on(net, tip, index, target, &mut worker)?;
+            if !ok { share.nonce = share.nonce.wrapping_add(1); }
+            Ok(ok)
+        })?;
+        if found {
+            println!("block {height}: {}", rpc(port, &format!("share {parent} {lock} {}{tail}", share.nonce))?);
         }
-        let tail = tone_hz.map_or(String::new(), |hz| format!(" {hz}"));
-        println!("{}", rpc(port, &format!("share {parent} {} {}{tail}",args[2],share.nonce))?);
-        return Ok(());
-    }
-    if args[3] == "--verify" && args.len() == 4 {
-        // Rebuild the parent block's five-minute sine here, then find a
-        // verifier proof bound to it. Verifiers split each block's 20%.
-        let owner = parse_hash(&args[2])?;
+        Ok(found)
+    })
+}
+
+/// Icelinker: rebuild the parent block's five-minute sine here, then find
+/// proofs bound to it. They split 20% of each reward by proofs found.
+fn verify(port: &str, lock: &str, forever: bool) -> R<()> {
+    let owner = parse_hash(lock)?;
+    let mut worker = Worker::default();
+    let mut rebuilt: Option<(String, qoin_primitives::Hash)> = None;
+    repeat(forever, || {
         let job = rpc(port, "verify-job")?;
         let fields: Vec<_> = job.split_whitespace().collect();
-        let [parent, height, bits, node_sine] = fields.as_slice() else { return Err("invalid verify job".into()); };
+        let [parent, height, bits, node_sine] = fields.as_slice() else { return Err("invalid verify job".into()) };
         let index: u64 = height.parse()?;
         if index == 0 { return Err("nothing to verify before the first block".into()); }
-        let prev = Block::parse(&hex::decode(rpc(port, &format!("get {}", index - 1))?)?)?;
-        if hex::encode(prev.h.block_id()) != *parent { return Err("stale verify job".into()); }
-        let started = Instant::now();
-        let sine = qoin_consensus::sine_digest(&prev.wave_seed());
-        if hex::encode(sine) != *node_sine { return Err("this node's sine does not match the one rebuilt here".into()); }
-        println!("Rebuilt the sine of block {} in {:.1}s: {}", index - 1, started.elapsed().as_secs_f32(), hex::encode(sine));
-        let net = parse_hash(rpc(port, "status")?.split_whitespace().nth(1).ok_or("network")?)?;
-        let mut nonce = [0u8; 8];
-        std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut nonce)?;
-        let mut v = qoin_consensus::Verify { owner, nonce: u64::from_le_bytes(nonce) };
-        let mut worker = Worker::default();
-        let (tip, target) = (parse_hash(parent)?, bits.parse()?);
-        let mut poll = Instant::now();
-        while !v.valid_on(net, tip, sine, index, target, &mut worker)? {
-            v.nonce = v.nonce.wrapping_add(1);
-            if poll.elapsed() >= Duration::from_secs(2) {
-                if rpc(port, "verify-job")? != job { return Err("stale verify job".into()); }
-                poll = Instant::now();
+        let sine = match &rebuilt {
+            Some((p, sine)) if p == parent => *sine,
+            _ => {
+                let prev = Block::parse(&hex::decode(rpc(port, &format!("get {}", index - 1))?)?)?;
+                if hex::encode(prev.h.block_id()) != *parent { return Ok(false); }
+                let started = Instant::now();
+                let sine = qoin_consensus::sine_digest(&prev.wave_seed());
+                println!("Rebuilt the sine of block {} in {:.1}s: {}", index - 1, started.elapsed().as_secs_f32(), hex::encode(sine));
+                rebuilt = Some((parent.to_string(), sine));
+                sine
             }
+        };
+        if hex::encode(sine) != *node_sine { return Err("this node's sine does not match the one rebuilt here".into()); }
+        let net = network(port)?;
+        let (tip, target) = (parse_hash(parent)?, bits.parse()?);
+        let mut v = qoin_consensus::Verify { owner, nonce: random_nonce()? };
+        let found = search(port, "verify-job", &job, || {
+            let ok = v.valid_on(net, tip, sine, index, target, &mut worker)?;
+            if !ok { v.nonce = v.nonce.wrapping_add(1); }
+            Ok(ok)
+        })?;
+        if found {
+            println!("block {height}: {}", rpc(port, &format!("verify {parent} {lock} {}", v.nonce))?);
         }
-        println!("{}", rpc(port, &format!("verify {parent} {} {}", args[2], v.nonce))?);
-        return Ok(());
+        Ok(found)
+    })
+}
+
+/// Write one block's sine to stdout as raw 48 kHz stereo 16-bit PCM, for a player.
+/// The samples are rebuilt here from the block; no audio is downloaded.
+fn listen(port: &str, height: &str) -> R<()> {
+    let height: u64 = height.parse()?;
+    let block = Block::parse(&hex::decode(rpc(port, &format!("get {height}"))?)?)?;
+    if block.h.height != height { return Err("the node sent a different block".into()); }
+    let out = std::io::BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+    qoin_primitives::tape_b::write_pcm(out, &block.wave_seed(), qoin_primitives::tape_b::DURATION_SECS)?;
+    Ok(())
+}
+
+fn main() -> R<()> {
+    let args: Vec<_> = env::args().collect();
+    if !(4..=5).contains(&args.len()) {
+        return Err("frostweaver [HOST:]PORT LOCK COUNT [PAYMENT_FILE]|--share [HZ]|--weave [HZ]|--verify|--icelink   or   frostweaver [HOST:]PORT HEIGHT --listen   (QOIN_TONE=HZ names the winner's solfeggio on OM-REHEARSAL)".into());
+    }
+    let port = args[1].as_str();
+    match args[3].as_str() {
+        "--share" => return share(port, &args[2], args.get(4).map(String::as_str), false),
+        "--weave" => return share(port, &args[2], args.get(4).map(String::as_str), true),
+        "--verify" if args.len() == 4 => return verify(port, &args[2], false),
+        "--icelink" if args.len() == 4 => return verify(port, &args[2], true),
+        "--listen" if args.len() == 4 => return listen(port, &args[2]),
+        _ => {}
     }
     let count = args[3].parse::<u64>()?;
     if !(1..=512).contains(&count) {
