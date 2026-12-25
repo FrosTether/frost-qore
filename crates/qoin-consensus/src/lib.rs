@@ -1,7 +1,7 @@
 //! QDEV and private QTST. One optional spend per block. All amounts are atoms.
 pub mod rewards;
 mod shared;
-pub use shared::{sine_digest, Share, Verify};
+pub use shared::{check_tone, sine_digest, Share, Verify, NO_TONE, SOLFEGGIO};
 use qoin_crypto::{check, lock, public, sign, Secret, ML};
 pub use qoin_pow::Worker as Verifier;
 use qoin_pow::{decode, encode, Worker, BITS, FLOOR, START};
@@ -222,6 +222,8 @@ pub struct Block {
     pub payout: u64,
     shares: Vec<Share>,
     verifiers: Vec<Verify>,
+    /// OM-REHEARSAL: solfeggio index the block winner's wallet was made under.
+    pub tone: u8,
     pub tx: Option<Payment>,
 }
 impl Block {
@@ -236,6 +238,7 @@ impl Block {
                 &[]
             },
             &self.share_bytes(),
+            if self.h.magic == REHEARSAL_MAGIC { std::slice::from_ref(&self.tone) } else { &[] },
             &self.verifier_bytes(),
             &self.tx.as_ref().map_or(vec![], Payment::bytes),
         ]
@@ -265,7 +268,8 @@ impl Block {
         } else {
             EMPTY
         };
-        let shares = if shared_magic(h.magic) { shared::parse(&mut b)? } else { vec![] };
+        let shares = if shared_magic(h.magic) { shared::parse(&mut b, h.magic)? } else { vec![] };
+        let tone = if h.magic == REHEARSAL_MAGIC { take::<1>(&mut b)?[0] } else { shared::NO_TONE };
         let verifiers = if h.magic == REHEARSAL_MAGIC { shared::parse_verifiers(&mut b)? } else { vec![] };
         let tx = if b.is_empty() {
             None
@@ -276,6 +280,7 @@ impl Block {
             h,
             shares,
             verifiers,
+            tone,
             salt,
             miner,
             payout,
@@ -349,6 +354,7 @@ impl Block {
         }
         if self.h.magic == REHEARSAL_MAGIC {
             cb = hash(&[b"QOIN/VERIFIED/1", &cb, &self.verifier_bytes()]);
+            cb = hash(&[b"QOIN/TONE/1", &cb, &[self.tone]]);
         }
         match &self.tx {
             Some(t) => hash(&[b"QDEV_MERKLE", &cb, &t.id(net)]),
@@ -485,6 +491,7 @@ impl State {
         let mut b = Block {
             shares: Vec::new(),
             verifiers: Vec::new(),
+            tone: shared::NO_TONE,
             salt: EMPTY,
             miner,
             tx,
@@ -657,6 +664,7 @@ impl State {
             return Err("invalid RandomX proof");
         }
         self.check_shares(b, worker)?;
+        shared::check_tone(self.net, b.tone)?;
         self.check_verifiers(b, worker)?;
         Ok(next)
     }

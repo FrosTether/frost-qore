@@ -11,10 +11,10 @@ use std::{
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().collect();
     if !(4..=5).contains(&args.len()) {
-        return Err("frostweaver [HOST:]PORT LOCK COUNT|--share|--verify [PAYMENT_FILE]".into());
+        return Err("frostweaver [HOST:]PORT LOCK COUNT|--share [HZ]|--verify [PAYMENT_FILE]   (QOIN_TONE=HZ names the winner's solfeggio on OM-REHEARSAL)".into());
     }
     let port = args[1].as_str();
-    if args[3] == "--share" && args.len() == 4 {
+    if args[3] == "--share" {
         let owner = parse_hash(&args[2])?;
         let status = rpc(port, "status")?;
         let net = parse_hash(status.split_whitespace().nth(1).ok_or("network")?)?;
@@ -26,7 +26,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let [parent, height, bits] = fields.as_slice() else { return Err("invalid share job".into()); };
         let mut nonce = [0u8;8];
         std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut nonce)?;
-        let mut share = qoin_consensus::Share { owner, nonce: u64::from_le_bytes(nonce) };
+        let tone_hz = args.get(4).cloned();
+        let tone = match &tone_hz {
+            Some(hz) => qoin_consensus::SOLFEGGIO.iter().position(|&t| t.to_string() == *hz).ok_or("pick one of the nine solfeggio tones in Hz")? as u8,
+            None => qoin_consensus::NO_TONE,
+        };
+        let mut share = qoin_consensus::Share { owner, nonce: u64::from_le_bytes(nonce), tone };
         let mut worker = Worker::default();
         let (tip, index, target) = (parse_hash(parent)?, height.parse()?, bits.parse()?);
         let mut poll = Instant::now();
@@ -37,7 +42,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 poll = Instant::now();
             }
         }
-        println!("{}", rpc(port, &format!("share {parent} {} {}",args[2],share.nonce))?);
+        let tail = tone_hz.map_or(String::new(), |hz| format!(" {hz}"));
+        println!("{}", rpc(port, &format!("share {parent} {} {}{tail}",args[2],share.nonce))?);
         return Ok(());
     }
     if args[3] == "--verify" && args.len() == 4 {
@@ -93,7 +99,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             "-".into()
         };
-        let raw = rpc(port, &format!("template {} {tx}", args[2]))?;
+        let tone = std::env::var("QOIN_TONE").map_or(String::new(), |hz| format!(" {hz}"));
+        let raw = rpc(port, &format!("template {} {tx}{tone}", args[2]))?;
         let mut b = Block::parse(&hex::decode(raw)?)?;
         if b.miner != miner || b.tx.as_ref().map_or("-".into(), |t| hex::encode(t.bytes())) != tx {
             return Err("template mismatch".into());

@@ -174,10 +174,11 @@ fn shared(
             .collect();
         if pick.is_none() || pick == Some(height) {
             println!(
-                "{} height={height} block={} sealed_by={} shares={} verifiers={} payout={} unlock={}",
+                "{} height={height} block={} sealed_by={}{} shares={} verifiers={} payout={} unlock={}",
                 fields[0],
                 hex::encode(b.h.block_id()),
                 hex::encode(b.miner),
+                tone(b.tone),
                 b.shares().len(),
                 b.verifiers().len(),
                 display(b.payout),
@@ -185,7 +186,7 @@ fn shared(
             );
             if pick.is_some() {
                 for s in b.shares() {
-                    println!("share owner={} nonce={}", hex::encode(s.owner), s.nonce);
+                    println!("share owner={} nonce={}{}", hex::encode(s.owner), s.nonce, tone(s.tone));
                 }
                 for v in b.verifiers() {
                     println!("verifier owner={} nonce={}", hex::encode(v.owner), v.nonce);
@@ -207,4 +208,9 @@ fn shared(
     println!("Verified {} blocks on {}", count, fields[0]);
     println!("{}", fields.join(" "));
     Ok(())
+}
+
+/// " tone=528Hz" for a recorded solfeggio, nothing when the network has none.
+fn tone(t: u8) -> String {
+    qoin_consensus::SOLFEGGIO.get(usize::from(t)).map_or(String::new(), |hz| format!(" tone={hz}Hz"))
 }

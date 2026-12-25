@@ -215,8 +215,9 @@ impl Chain {
             ["share-job"] if qoin_consensus::shared_network(s.net) => {
                 Ok(format!("{} {} {}", hex::encode(s.parent), s.next, s.bits()?))
             }
-            ["share", parent, owner, nonce] if qoin_consensus::shared_network(s.net) => {
-                let share = qoin_consensus::Share {owner: parse_hash(owner)?, nonce: nonce.parse()?};
+            ["share", parent, owner, nonce, rest @ ..] if qoin_consensus::shared_network(s.net) && rest.len() <= 1 => {
+                let tone = tone_arg(rest.first().copied())?;
+                let share = qoin_consensus::Share {owner: parse_hash(owner)?, nonce: nonce.parse()?, tone};
                 let job = (s.parent, s.next, s.bits()?);
                 if parse_hash(parent)? != job.0 || self.pending.contains(&share)
                     || self.pending.len() >= qoin_consensus::rewards::MAX_SHARES {
@@ -326,7 +327,7 @@ impl Chain {
             ["get", n] => Ok(hex::encode(self.at(n.parse()?)?.block.bytes())),
             ["tape", n] => Ok(hex::encode(self.at(n.parse()?)?.tape)),
             ["wait"] => Ok("0".to_owned()),
-            ["template", miner, payment] => {
+            ["template", miner, payment, rest @ ..] if rest.len() <= 1 => {
                 let tx = if *payment == "-" {
                     None
                 } else {
@@ -342,6 +343,12 @@ impl Chain {
                 }
                 if s.net == qoin_consensus::rehearsal_id() && !self.verifiers.is_empty() {
                     b.include_verifiers(self.verifiers.values().copied().collect())?;
+                }
+                if s.net == qoin_consensus::rehearsal_id() {
+                    let tone = tone_arg(rest.first().copied())?;
+                    b.set_tone(if tone == qoin_consensus::NO_TONE { return Err("OM-REHEARSAL templates name the winner's solfeggio (174..963 Hz)".into()) } else { tone })?;
+                } else if !rest.is_empty() {
+                    return Err("only OM-REHEARSAL records a solfeggio".into());
                 }
                 let bytes = hex::encode(b.bytes());
                 if strict {
@@ -588,6 +595,16 @@ struct Job {
     line: String,
     public: bool,
     reply: mpsc::Sender<String>,
+}
+
+/// A solfeggio given as Hz (174..963) or index (0..8); none means NO_TONE.
+fn tone_arg(arg: Option<&str>) -> Result<u8, Box<dyn std::error::Error>> {
+    let Some(a) = arg else { return Ok(qoin_consensus::NO_TONE) };
+    let n: u16 = a.parse()?;
+    let i = qoin_consensus::SOLFEGGIO.iter().position(|&hz| hz == n)
+        .or_else(|| (usize::from(n) < 9).then_some(usize::from(n)))
+        .ok_or("pick one of the nine solfeggio tones")?;
+    Ok(i as u8)
 }
 
 /// Commands a stranger may send. Mining rounds (template, seal, finish) and
@@ -873,7 +890,7 @@ fn pool_snapshot_and_replay() -> R<()> {
         receipts: PathBuf::new(), initial: State::new(net), tip: net,
         entries: BTreeMap::new(), worker: Worker::default(),
     };
-    let mut proof = qoin_consensus::Share{owner:[2;32], nonce:0};
+    let mut proof = qoin_consensus::Share{owner:[2;32], nonce:0, tone: qoin_consensus::NO_TONE};
     while !proof.valid(net,0,chain.initial.bits()?,&mut chain.worker)? { proof.nonce+=1; }
     let submit = format!("share {} {} {}",hex::encode(net),hex::encode(proof.owner),proof.nonce);
     chain.request(&submit)?;
@@ -905,12 +922,13 @@ fn rehearsal_pool_pays_shares_and_stays_off_mainnet() -> R<()> {
     let job = chain.request("share-job")?;
     assert!(job.starts_with(&hex::encode(net)));
     let bits = chain.initial.bits()?;
-    let mut proof = qoin_consensus::Share { owner: [2; 32], nonce: 0 };
+    let mut proof = qoin_consensus::Share { owner: [2; 32], nonce: 0, tone: 7 };
     while !proof.valid_on(net, net, 0, bits, &mut chain.worker)? { proof.nonce += 1; }
-    let submit = format!("share {} {} {}", hex::encode(net), hex::encode(proof.owner), proof.nonce);
+    let submit = format!("share {} {} {} 852", hex::encode(net), hex::encode(proof.owner), proof.nonce);
     chain.request(&submit)?;
     assert!(chain.request(&submit).is_err());
-    let raw = chain.request(&format!("template {} -", hex::encode([1u8; 32])))?;
+    assert!(chain.request(&format!("template {} -", hex::encode([1u8; 32]))).is_err());
+    let raw = chain.request(&format!("template {} - 528", hex::encode([1u8; 32])))?;
     let mut b = Block::parse(&hex::decode(raw)?)?;
     assert_eq!(b.h.magic, qoin_primitives::header::REHEARSAL_MAGIC);
     assert_eq!(b.shares(), &[proof]);

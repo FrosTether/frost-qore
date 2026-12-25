@@ -6,6 +6,20 @@ use rewards::{share_work, MAX_SHARES, MAX_VERIFIERS};
 pub struct Share {
     pub owner: Hash,
     pub nonce: u64,
+    /// OM-REHEARSAL: index 0..=8 of the solfeggio the payout wallet was made
+    /// under (174..963 Hz), bound into the share's proof. NO_TONE elsewhere.
+    pub tone: u8,
+}
+
+/// The nine solfeggio tones a FrostHum wallet can be made under.
+pub const SOLFEGGIO: [u16; 9] = [174, 285, 396, 417, 528, 639, 741, 852, 963];
+/// Marks a share or block with no recorded tone (non-rehearsal networks).
+pub const NO_TONE: u8 = 0xff;
+
+/// Rehearsal mints must carry a valid tone; other networks must carry none.
+pub fn check_tone(net: Hash, tone: u8) -> R<()> {
+    let ok = if net == rehearsal_id() { usize::from(tone) < SOLFEGGIO.len() } else { tone == NO_TONE };
+    if ok { Ok(()) } else { Err("pick one of the nine solfeggio tones") }
 }
 
 impl Share {
@@ -27,6 +41,12 @@ impl Share {
         if !shared_network(net) {
             return Err("not a shared-reward network");
         }
+        check_tone(net, self.tone)?;
+        let root = if net == rehearsal_id() {
+            hash(&[b"QOIN/SHARE/2", &net, &self.owner, &[self.tone]])
+        } else {
+            hash(&[b"QOIN/SHARE/1", &net, &self.owner])
+        };
         let challenge = TapeAHeader {
             magic: if net == om_id() { OM_MAGIC } else { REHEARSAL_MAGIC },
             protocol_version: 2,
@@ -35,7 +55,7 @@ impl Share {
             prev_block_id: parent,
             timestamp: 0,
             compact_target_u64: bits,
-            tx_merkle_root: hash(&[b"QOIN/SHARE/1", &net, &self.owner]),
+            tx_merkle_root: root,
             nonce: self.nonce,
         };
         let weight = share_work(work(bits).ok_or("share target")?);
@@ -122,7 +142,7 @@ fn canonical(shares: &[Share]) -> R<()> {
     Ok(())
 }
 
-pub(super) fn parse(b: &mut &[u8]) -> R<Vec<Share>> {
+pub(super) fn parse(b: &mut &[u8], magic: [u8; 4]) -> R<Vec<Share>> {
     let count = usize::from(take::<1>(b)?[0]);
     if count > MAX_SHARES {
         return Err("too many shares");
@@ -132,6 +152,7 @@ pub(super) fn parse(b: &mut &[u8]) -> R<Vec<Share>> {
         shares.push(Share {
             owner: take(b)?,
             nonce: u64::from_le_bytes(take(b)?),
+            tone: if magic == REHEARSAL_MAGIC { take::<1>(b)?[0] } else { NO_TONE },
         });
     }
     canonical(&shares)?;
@@ -150,6 +171,9 @@ impl Block {
         for s in &self.shares {
             out.extend_from_slice(&s.owner);
             out.extend_from_slice(&s.nonce.to_le_bytes());
+            if self.h.magic == REHEARSAL_MAGIC {
+                out.push(s.tone);
+            }
         }
         out
     }
@@ -176,6 +200,16 @@ impl Block {
         v.dedup_by(|a, b| a.owner == b.owner);
         canonical_verifiers(&v)?;
         self.verifiers = v;
+        self.h.tx_merkle_root = self.base_root(&self.wave_network());
+        Ok(())
+    }
+    /// Record the solfeggio the winner's wallet was made under (OM-REHEARSAL).
+    pub fn set_tone(&mut self, tone: u8) -> R<()> {
+        if self.h.magic != REHEARSAL_MAGIC || self.salt != EMPTY {
+            return Err("expected unsealed OM-REHEARSAL template");
+        }
+        check_tone(rehearsal_id(), tone)?;
+        self.tone = tone;
         self.h.tx_merkle_root = self.base_root(&self.wave_network());
         Ok(())
     }
@@ -256,6 +290,7 @@ mod tests {
         let mut proof = Share {
             owner: [2; 32],
             nonce: 0,
+            tone: NO_TONE,
         };
         while !proof
             .valid(start.parent, 0, start.bits().unwrap(), &mut worker)
@@ -314,6 +349,7 @@ mod tests {
         // Genesis has no parent sine, so no verifier can attest to it.
         assert_eq!(start.parent_sine(), EMPTY);
         let mut g = start.template([1; 32], None, 1798761600).unwrap();
+        g.set_tone(7).unwrap();
         let mut early = g.clone();
         early.include_verifiers(vec![Verify { owner: [5; 32], nonce: 0 }]).unwrap();
         seal(&mut early, &mut worker, &start.net);
@@ -323,6 +359,7 @@ mod tests {
         assert_eq!(s1.parent_sine(), sine_digest(&g.wave_seed()));
 
         let mut b = s1.template([1; 32], None, 1798761600 + 300).unwrap();
+        b.set_tone(4).unwrap();
         let bits = s1.bits().unwrap();
         let mut v = Verify { owner: [5; 32], nonce: 0 };
         while !v.valid_on(s1.net, s1.parent, s1.parent_sine(), s1.next, bits, &mut worker).unwrap() {
@@ -349,5 +386,47 @@ mod tests {
         assert_eq!(s2.coins[&parsed.reward_id([5; 32])].value, fifth);
         let miner: u64 = s2.coins.values().filter(|c| c.owner == [1; 32]).map(|c| c.value).sum();
         assert_eq!(miner + fifth, g.payout + parsed.payout);
+    }
+    #[test]
+    fn rehearsal_records_each_mints_solfeggio() {
+        let start = State::new(rehearsal_id());
+        let mut worker = Worker::default();
+        let bits = start.bits().unwrap();
+        // A share must name one of the nine tones, and the tone is bound to its proof.
+        let mut share = Share { owner: [2; 32], nonce: 0, tone: 9 };
+        assert!(share.valid_on(start.net, start.parent, 0, bits, &mut worker).is_err());
+        share.tone = 7;
+        while !share.valid_on(start.net, start.parent, 0, bits, &mut worker).unwrap() {
+            share.nonce += 1;
+        }
+        let mut b = start.template([1; 32], None, 1798761600).unwrap();
+        b.include_shares(vec![share]).unwrap();
+        assert!(b.set_tone(9).is_err());
+        let mut untoned = b.clone();
+        b.set_tone(4).unwrap();
+        for blk in [&mut b, &mut untoned] {
+            blk.seal([3; 32], qoin_primitives::tape_b::WaveHalf::full(blk.wave_seed(), false));
+            while !worker.valid(&blk.h, &start.net).unwrap() {
+                blk.h.nonce += 1;
+            }
+        }
+        // The winner's tone is required on this network.
+        assert!(start.verify(&untoned, &mut worker).is_err());
+        let parsed = Block::parse(&b.bytes()).unwrap();
+        assert_eq!((parsed.tone, parsed.shares()[0].tone), (4, 7));
+        assert_eq!(SOLFEGGIO[usize::from(parsed.tone)], 528);
+        start.verify(&parsed, &mut worker).unwrap();
+        // Changing a recorded tone after mining breaks the block.
+        let mut moved = parsed.clone();
+        moved.tone = 5;
+        assert!(start.verify(&moved, &mut worker).is_err());
+        // Header 104, winner 32, payout 8, salt 32, count 1, owner 32, nonce 8: share tone.
+        let mut raw = parsed.bytes();
+        assert_eq!((raw[217], raw[218]), (7, 4));
+        raw[217] = 1;
+        assert!(start.verify(&Block::parse(&raw).unwrap(), &mut worker).is_err());
+        // Other networks carry no tone.
+        assert!(check_tone(om_id(), 4).is_err());
+        assert!(check_tone(om_id(), NO_TONE).is_ok());
     }
 }

@@ -75,7 +75,7 @@ impl Job {
                 .map_or("-".into(), |t| hex::encode(t.bytes()));
             let template = rpc(
                 self.port,
-                &format!("template {} {tx}", hex::encode(self.miner)),
+                &format!("template {} {tx}{}", hex::encode(self.miner), std::env::var("QOIN_TONE").map_or(String::new(), |hz| format!(" {hz}"))),
             )?;
             let mut b = Block::parse(&hex::decode(template).map_err(err)?)?;
             if b.miner != self.miner
