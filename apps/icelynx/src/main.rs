@@ -165,6 +165,7 @@ fn shared(
         }
         let mut owners = vec![b.miner];
         owners.extend(b.shares().iter().map(|s| s.owner));
+        owners.extend(b.verifiers().iter().map(|v| v.owner));
         owners.sort_unstable();
         owners.dedup();
         let split: Vec<_> = owners
@@ -173,17 +174,21 @@ fn shared(
             .collect();
         if pick.is_none() || pick == Some(height) {
             println!(
-                "{} height={height} block={} sealed_by={} shares={} payout={} unlock={}",
+                "{} height={height} block={} sealed_by={} shares={} verifiers={} payout={} unlock={}",
                 fields[0],
                 hex::encode(b.h.block_id()),
                 hex::encode(b.miner),
                 b.shares().len(),
+                b.verifiers().len(),
                 display(b.payout),
                 height + qoin_primitives::monetary::mainnet::COINBASE_MATURITY,
             );
             if pick.is_some() {
                 for s in b.shares() {
                     println!("share owner={} nonce={}", hex::encode(s.owner), s.nonce);
+                }
+                for v in b.verifiers() {
+                    println!("verifier owner={} nonce={}", hex::encode(v.owner), v.nonce);
                 }
                 for (owner, value) in &split {
                     println!("reward owner={} amount={}", hex::encode(owner), display(*value));
