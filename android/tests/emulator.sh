@@ -52,3 +52,4 @@ adb shell input keyevent 82
 adb install out/QoinMe.apk
 timeout 200 adb shell am instrument -w dev.finux.qoin.genesis/dev.finux.qoin.Smoke | tee "$RUNNER_TEMP/smoke.log"
 grep -q FROST_QNA_PASS "$RUNNER_TEMP/smoke.log"
+bash tests/weaver.sh

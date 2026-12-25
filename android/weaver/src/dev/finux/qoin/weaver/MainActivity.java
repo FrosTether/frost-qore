@@ -12,6 +12,7 @@ import android.view.*;
 import android.widget.*;
 import dev.finux.qoin.Node;
 import java.io.*;
+import java.lang.Process;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 

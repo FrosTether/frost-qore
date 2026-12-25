@@ -41,7 +41,8 @@ public final class Smoke extends Instrumentation {
         try{
             // This class is only compiled into the short-lived emulator test APK.
             Flow.test(getTargetContext().getCacheDir());
-            Activity a=startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            String token="0123456789abcdef0123456789abcdef";
+            Activity a=startActivitySync(new Intent("dev.finux.qoin.CONNECT").setClass(getTargetContext(),MainActivity.class).putExtra("token",token).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitForIdleSync();
             tap(a,"FrostQore settings");
             waitFor(a,"Preference: Offline");
@@ -60,6 +61,13 @@ public final class Smoke extends Instrumentation {
             });
             tap(a,"Generate keys");
             waitFor(a,"QNA   /   LOCAL BIRTH RECORD");
+            // FrostWeaver gets the public address, and only after the owner agrees.
+            ActivityMonitor weaver=addMonitor("dev.finux.qoin.weaver.MainActivity",null,true);
+            if(weaver.getHits()!=0)throw new AssertionError("shared too early");
+            tap(a,"Share my address with FrostWeaver");
+            waitForIdleSync();
+            if(weaver.getHits()!=1)throw new AssertionError("not shared");
+            removeMonitor(weaver);
             tap(a,"Lock wallet");
             tap(a,"Unlock wallet");
             runOnMainSync(()->{

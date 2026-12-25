@@ -52,7 +52,7 @@ jobs:
           if-no-files-found: error
   wallet-core:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Compile and test Frost-qore for Android and host
@@ -77,8 +77,8 @@ jobs:
           if-no-files-found: error
       - name: Host Java to Rust recovery tests
         run: CORE_DIR="$PWD/dist/mobile" bash android/tests/host.sh
-      - name: Qoin.me creation and QNA recovery on Android
-        timeout-minutes: 12
+      - name: Qoin.me and FrostWeaver on an Android emulator
+        timeout-minutes: 20
         run: |
           export CORE_DIR="$PWD/dist/mobile"
           ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
@@ -91,6 +91,12 @@ jobs:
           mkdir -p dist/mobile/x86_64
           cp target/x86_64-linux-android/release/libqoin_wallet.so dist/mobile/x86_64/
           bash android/tests/emulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frostweaver-screens
+          path: dist/screens/
+          if-no-files-found: ignore
   android-apks:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
