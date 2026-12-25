@@ -46,8 +46,8 @@ public class Import extends Activity {
             file=out.toByteArray();
         } catch(Exception e){status.setText("Cannot read local backup");return;}
         String tag=new String(file,0,Math.min(8,file.length),StandardCharsets.US_ASCII);
-        if(!tag.equals("FMQRC001") || file.length!=4130){
-            status.setText(tag.equals("FMPROT01")?"FMPROT01 prototype cannot be imported on mainnet.":"Unsupported backup. Expected FMQRC001.");return;
+        if(!tag.equals("FMQRC002") || file.length!=4994){
+            status.setText(tag.equals("FMPROT01")?"FMPROT01 prototype cannot be imported on mainnet.":"Unsupported backup. Expected FMQRC002.");return;
         }
         EditText field=new EditText(this);
         field.setInputType(129);

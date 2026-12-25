@@ -23,7 +23,7 @@ public final class Flow {
         try{
             String[] ids=a.create(pass);
             byte[] data=a.load();
-            ok(data.length==26890&&ids.length==6);
+            ok(data.length==33846&&ids.length==6);
             for(int i=0;i<ids.length;i++){
                 ok(ids[i].matches("[0-9a-f]{64}"));
                 for(int j=0;j<i;j++)ok(!ids[j].equals(ids[i]));
@@ -37,7 +37,7 @@ public final class Flow {
                 byte[] bad=data.clone();bad[pos]^=1;
                 deny(()->b.importOrVerify(new ByteArrayInputStream(bad),pass,false));
             }
-            for(int size:new int[]{0,8,4096,26889,26891}){
+            for(int size:new int[]{0,8,4096,33845,33847}){
                 deny(()->b.importOrVerify(new ByteArrayInputStream(Arrays.copyOf(data,size)),pass,false));
             }
             ok(!b.vault.exists());

@@ -193,11 +193,11 @@ impl Payment {
         .concat()
     }
     pub fn parse(mut b: &[u8]) -> R<Self> {
-        if !matches!(b.len(), 5343 | 5375) || take::<2>(&mut b)? != ML.to_be_bytes() {
+        if !matches!(b.len(), 7301 | 7333) || take::<2>(&mut b)? != ML.to_be_bytes() {
             return Err("payment size or suite");
         }
         Ok(Self {
-            anchor: if b.len() == 5373 {
+            anchor: if b.len() == 7331 {
                 Some(take(&mut b)?)
             } else {
                 None
@@ -206,7 +206,7 @@ impl Payment {
             recipient: take(&mut b)?,
             amount: u64::from_le_bytes(take(&mut b)?),
             fee: u64::from_le_bytes(take(&mut b)?),
-            key: take::<1952>(&mut b)?.to_vec(),
+            key: take::<2592>(&mut b)?.to_vec(),
             sig: b.to_vec(),
         })
     }
@@ -874,7 +874,7 @@ pub mod resonance {
     }
 
     pub fn voice(network: &Hash, pk: &[u8]) -> Result<Voice, &'static str> {
-        if pk.len() != 1952 {
+        if pk.len() != 2592 {
             return Err("invalid witness public key length");
         }
         let id = hash(&[b"QOIN_WITNESS_ID_V1", network, pk]);

@@ -8,7 +8,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 /** A single encrypted QNA wallet. Legacy QMEGEN01 copies remain readable. */
 final class Vault {
-    static final int SIZE=26890, OLD=12352;
+    static final int SIZE=33846, OLD=12352;
     private static native int core(int mode,byte[] password,byte[] file,byte[] publicData);
     private static final boolean available;
     static {
@@ -28,7 +28,7 @@ final class Vault {
         if(source==null)throw new Problem("File provider returned no data. Try a local copy.");
         try(DataInputStream in=new DataInputStream(new BufferedInputStream(source))){
             byte[] tag=new byte[8];in.readFully(tag);
-            int size=Arrays.equals(tag,ascii("QMEGEN01"))?OLD:Arrays.equals(tag,ascii("QMEQNA02"))?SIZE:0;
+            int size=Arrays.equals(tag,ascii("QMEGEN01"))?OLD:Arrays.equals(tag,ascii("QMEQNA03"))?SIZE:0;
             if(size==0)throw new Problem("Unknown wallet type. Choose a .qme backup.");
             byte[] data=new byte[size];System.arraycopy(tag,0,data,0,8);
             in.readFully(data,8,size-8);

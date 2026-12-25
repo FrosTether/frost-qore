@@ -116,7 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         println!(
-            "tx={} input={} recipient={} amount={} fee={} suite=0101",
+            "tx={} input={} recipient={} amount={} fee={} suite=0104",
             hex::encode(t.id(&net)),
             hex::encode(t.input),
             hex::encode(t.recipient),

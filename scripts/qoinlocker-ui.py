@@ -30,8 +30,8 @@ def choose():
             magic = source.read(8)
         if magic == b"FMPROT01" or path.name.lower().endswith(".prototype.qme"):
             raise ValueError("FMPROT01 prototype cannot be imported on mainnet.")
-        if magic != b"FMQRC001" or path.name.lower() in ("wallet.dat", "keys.esc"):
-            raise ValueError("Unsupported wallet. Select a FrostMint RC backup (FMQRC001).")
+        if magic != b"FMQRC002" or path.name.lower() in ("wallet.dat", "keys.esc"):
+            raise ValueError("Unsupported wallet. Select a FrostMint RC backup (FMQRC002).")
         pw = simpledialog.askstring("Local unlock", "Backup passphrase", show="*")
         if not pw:
             return
