@@ -75,7 +75,7 @@ public final class WeaverSmoke extends Instrumentation {
         AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
         if (root == null) return false;
         for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText(label))
-            if (n.isClickable() && label.contentEquals(String.valueOf(n.getText()))) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            if (n.isClickable() && label.equalsIgnoreCase(String.valueOf(n.getText()))) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
         return false;
     }
 }
