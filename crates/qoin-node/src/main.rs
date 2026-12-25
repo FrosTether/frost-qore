@@ -29,6 +29,10 @@ struct Round {
 }
 struct Chain {
     pending: std::collections::BTreeSet<qoin_consensus::Share>,
+    /// Verifier attestations for the current parent, one per owner (OM-REHEARSAL).
+    verifiers: BTreeMap<Hash, qoin_consensus::Verify>,
+    /// (parent id, digest of the parent's sine), so a verify request costs one RandomX hash.
+    sine: Option<(Hash, Hash)>,
     round: Option<Round>,
     dir: PathBuf,
     receipts: PathBuf,
@@ -181,6 +185,7 @@ impl Chain {
         );
         if wins {
             self.pending.clear();
+            self.verifiers.clear();
             self.tip = id
         }
         self.entries.insert(
@@ -222,6 +227,27 @@ impl Chain {
                 }
                 self.pending.insert(share);
                 Ok("queued for next template on this parent".into())
+            }
+            ["verify-job"] if s.net == qoin_consensus::rehearsal_id() => {
+                let (parent, next, bits) = (s.parent, s.next, s.bits()?);
+                let sine = match self.sine { Some((p, d)) if p == parent => d, _ => s.parent_sine() };
+                self.sine = Some((parent, sine));
+                Ok(format!("{} {} {} {}", hex::encode(parent), next, bits, hex::encode(sine)))
+            }
+            ["verify", parent, owner, nonce] if s.net == qoin_consensus::rehearsal_id() => {
+                let v = qoin_consensus::Verify { owner: parse_hash(owner)?, nonce: nonce.parse()? };
+                let (net, tip, next, bits) = (s.net, s.parent, s.next, s.bits()?);
+                if parse_hash(parent)? != tip || self.verifiers.contains_key(&v.owner)
+                    || self.verifiers.len() >= qoin_consensus::rewards::MAX_VERIFIERS {
+                    return Err("stale, duplicate or full verifier set".into());
+                }
+                let sine = match self.sine { Some((p, d)) if p == tip => d, _ => s.parent_sine() };
+                self.sine = Some((tip, sine));
+                if !v.valid_on(net, tip, sine, next, bits, &mut self.worker)? {
+                    return Err("invalid verifier proof".into());
+                }
+                self.verifiers.insert(v.owner, v);
+                Ok("verified; queued for the next template on this parent".into())
             }
             ["reveal", height] if phased(s.net) => {
                 Ok(format!("{:016X}",self.at(height.parse()?)?.block.reveal()))
@@ -313,6 +339,9 @@ impl Chain {
                 let mut b = s.template(parse_hash(miner)?, tx, ts)?;
                 if qoin_consensus::shared_network(s.net) {
                     b.include_shares(self.pending.iter().copied().collect())?;
+                }
+                if s.net == qoin_consensus::rehearsal_id() && !self.verifiers.is_empty() {
+                    b.include_verifiers(self.verifiers.values().copied().collect())?;
                 }
                 let bytes = hex::encode(b.bytes());
                 if strict {
@@ -475,7 +504,7 @@ fn main() -> R<()> {
         fs::create_dir_all(&receipts)?;
     }
     let mut chain = Chain {
-        pending: Default::default(),
+        pending: Default::default(), verifiers: Default::default(), sine: None,
         round: None,
         receipts,
         dir,
@@ -566,7 +595,7 @@ struct Job {
 /// the loopback port.
 const PUBLIC: &[&str] = &[
     "status", "get", "tape", "balance", "coins", "resolve", "handle", "qlc", "reveal",
-    "share-job", "share", "submit",
+    "share-job", "share", "submit", "verify-job", "verify",
 ];
 const PUBLIC_CONNECTIONS: usize = 16;
 
@@ -667,7 +696,7 @@ fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
 #[test]
 fn shorter_harder_chain_wins() -> R<()> {
     let mut c = Chain {
-        pending: Default::default(),
+        pending: Default::default(), verifiers: Default::default(), sine: None,
         round: None,
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
@@ -721,7 +750,7 @@ fn reward_spacing_and_restart() -> R<()> {
     ));
     fs::create_dir(&d)?;
     let fresh = || Chain {
-        pending: Default::default(),
+        pending: Default::default(), verifiers: Default::default(), sine: None,
         round: None,
         dir: d.clone(),
         receipts: d.clone(),
@@ -784,7 +813,7 @@ fn reward_spacing_and_restart() -> R<()> {
 #[test]
 fn no_shortcut_for_first_reward() -> R<()> {
     let mut c = Chain {
-        pending: Default::default(),
+        pending: Default::default(), verifiers: Default::default(), sine: None,
         round: None,
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
@@ -840,7 +869,7 @@ fn no_shortcut_for_first_reward() -> R<()> {
 fn pool_snapshot_and_replay() -> R<()> {
     let net = qoin_consensus::om_id();
     let mut chain = Chain {
-        pending: Default::default(), round: None, dir: PathBuf::new(),
+        pending: Default::default(), verifiers: Default::default(), sine: None, round: None, dir: PathBuf::new(),
         receipts: PathBuf::new(), initial: State::new(net), tip: net,
         entries: BTreeMap::new(), worker: Worker::default(),
     };
@@ -868,7 +897,7 @@ fn rehearsal_pool_pays_shares_and_stays_off_mainnet() -> R<()> {
     assert_ne!(net, qoin_consensus::om_id());
     assert_ne!(net, mainnet_id());
     let mut chain = Chain {
-        pending: Default::default(), round: None, dir: PathBuf::new(),
+        pending: Default::default(), verifiers: Default::default(), sine: None, round: None, dir: PathBuf::new(),
         receipts: PathBuf::new(), initial: State::new(net), tip: net,
         entries: BTreeMap::new(), worker: Worker::default(),
     };
@@ -917,7 +946,7 @@ fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
         fs::create_dir_all(d)?;
     }
     let chain = |receipts: &PathBuf| Chain {
-        pending: Default::default(), round: None, dir: blocks.clone(),
+        pending: Default::default(), verifiers: Default::default(), sine: None, round: None, dir: blocks.clone(),
         receipts: receipts.clone(), initial: State::new(qtst()), tip: qtst(),
         entries: BTreeMap::new(), worker: Worker::default(),
     };

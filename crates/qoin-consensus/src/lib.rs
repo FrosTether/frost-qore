@@ -1,7 +1,7 @@
 //! QDEV and private QTST. One optional spend per block. All amounts are atoms.
 pub mod rewards;
 mod shared;
-pub use shared::Share;
+pub use shared::{sine_digest, Share, Verify};
 use qoin_crypto::{check, lock, public, sign, Secret, ML};
 pub use qoin_pow::Worker as Verifier;
 use qoin_pow::{decode, encode, Worker, BITS, FLOOR, START};
@@ -221,6 +221,7 @@ pub struct Block {
     pub miner: Hash,
     pub payout: u64,
     shares: Vec<Share>,
+    verifiers: Vec<Verify>,
     pub tx: Option<Payment>,
 }
 impl Block {
@@ -235,6 +236,7 @@ impl Block {
                 &[]
             },
             &self.share_bytes(),
+            &self.verifier_bytes(),
             &self.tx.as_ref().map_or(vec![], Payment::bytes),
         ]
         .concat()
@@ -264,6 +266,7 @@ impl Block {
             EMPTY
         };
         let shares = if shared_magic(h.magic) { shared::parse(&mut b)? } else { vec![] };
+        let verifiers = if h.magic == REHEARSAL_MAGIC { shared::parse_verifiers(&mut b)? } else { vec![] };
         let tx = if b.is_empty() {
             None
         } else {
@@ -272,6 +275,7 @@ impl Block {
         Ok(Self {
             h,
             shares,
+            verifiers,
             salt,
             miner,
             payout,
@@ -343,6 +347,9 @@ impl Block {
         if shared_magic(self.h.magic) {
             cb = hash(&[b"QOIN/SHARED/1", &cb, &self.share_bytes()]);
         }
+        if self.h.magic == REHEARSAL_MAGIC {
+            cb = hash(&[b"QOIN/VERIFIED/1", &cb, &self.verifier_bytes()]);
+        }
         match &self.tx {
             Some(t) => hash(&[b"QDEV_MERKLE", &cb, &t.id(net)]),
             None => cb,
@@ -368,6 +375,8 @@ pub struct State {
     recent: [Hash; 3],
     first_time: u64,
     window: rewards::Window,
+    /// Wave seed of the parent block; verifiers prove they rebuilt its sine.
+    parent_wave: Hash,
 }
 impl State {
     pub fn new(net: Hash) -> Self {
@@ -383,6 +392,7 @@ impl State {
             recent: [net, EMPTY, EMPTY],
             first_time: 0,
             window: rewards::Window::default(),
+            parent_wave: EMPTY,
         }
     }
     fn magic(&self) -> [u8; 4] {
@@ -474,6 +484,7 @@ impl State {
             .ok_or("fee overflow")?;
         let mut b = Block {
             shares: Vec::new(),
+            verifiers: Vec::new(),
             salt: EMPTY,
             miner,
             tx,
@@ -571,8 +582,9 @@ impl State {
         }
         if shared_network(self.net) {
             let owners: Vec<_> = b.shares().iter().map(|s| s.owner).collect();
+            let verifiers: Vec<_> = b.verifiers().iter().map(|v| v.owner).collect();
             let outputs = next.window.advance(
-                b.miner, work(h.compact_target_u64).ok_or("target")?, &owners, b.payout,
+                b.miner, work(h.compact_target_u64).ok_or("target")?, &owners, &verifiers, b.payout,
             )?;
             let unlock = self.next.checked_add(mainnet::COINBASE_MATURITY).ok_or("height overflow")?;
             for (owner, value) in outputs {
@@ -612,6 +624,7 @@ impl State {
             return Err("supply conservation");
         }
         next.parent = h.block_id();
+        next.parent_wave = b.wave_seed();
         next.chainwork = self
             .chainwork
             .checked_add(work(h.compact_target_u64).ok_or("target")?)
@@ -644,6 +657,7 @@ impl State {
             return Err("invalid RandomX proof");
         }
         self.check_shares(b, worker)?;
+        self.check_verifiers(b, worker)?;
         Ok(next)
     }
 }

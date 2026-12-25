@@ -11,7 +11,7 @@ use std::{
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().collect();
     if !(4..=5).contains(&args.len()) {
-        return Err("frostweaver [HOST:]PORT LOCK COUNT|--share [PAYMENT_FILE]".into());
+        return Err("frostweaver [HOST:]PORT LOCK COUNT|--share|--verify [PAYMENT_FILE]".into());
     }
     let port = args[1].as_str();
     if args[3] == "--share" && args.len() == 4 {
@@ -38,6 +38,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         println!("{}", rpc(port, &format!("share {parent} {} {}",args[2],share.nonce))?);
+        return Ok(());
+    }
+    if args[3] == "--verify" && args.len() == 4 {
+        // Rebuild the parent block's five-minute sine here, then find a
+        // verifier proof bound to it. Verifiers split each block's 20%.
+        let owner = parse_hash(&args[2])?;
+        let job = rpc(port, "verify-job")?;
+        let fields: Vec<_> = job.split_whitespace().collect();
+        let [parent, height, bits, node_sine] = fields.as_slice() else { return Err("invalid verify job".into()); };
+        let index: u64 = height.parse()?;
+        if index == 0 { return Err("nothing to verify before the first block".into()); }
+        let prev = Block::parse(&hex::decode(rpc(port, &format!("get {}", index - 1))?)?)?;
+        if hex::encode(prev.h.block_id()) != *parent { return Err("stale verify job".into()); }
+        let started = Instant::now();
+        let sine = qoin_consensus::sine_digest(&prev.wave_seed());
+        if hex::encode(sine) != *node_sine { return Err("this node's sine does not match the one rebuilt here".into()); }
+        println!("Rebuilt the sine of block {} in {:.1}s: {}", index - 1, started.elapsed().as_secs_f32(), hex::encode(sine));
+        let net = parse_hash(rpc(port, "status")?.split_whitespace().nth(1).ok_or("network")?)?;
+        let mut nonce = [0u8; 8];
+        std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut nonce)?;
+        let mut v = qoin_consensus::Verify { owner, nonce: u64::from_le_bytes(nonce) };
+        let mut worker = Worker::default();
+        let (tip, target) = (parse_hash(parent)?, bits.parse()?);
+        let mut poll = Instant::now();
+        while !v.valid_on(net, tip, sine, index, target, &mut worker)? {
+            v.nonce = v.nonce.wrapping_add(1);
+            if poll.elapsed() >= Duration::from_secs(2) {
+                if rpc(port, "verify-job")? != job { return Err("stale verify job".into()); }
+                poll = Instant::now();
+            }
+        }
+        println!("{}", rpc(port, &format!("verify {parent} {} {}", args[2], v.nonce))?);
         return Ok(());
     }
     let count = args[3].parse::<u64>()?;

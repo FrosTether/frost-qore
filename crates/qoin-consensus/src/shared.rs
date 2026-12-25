@@ -1,5 +1,5 @@
 use super::*;
-use rewards::{share_work, MAX_SHARES};
+use rewards::{share_work, MAX_SHARES, MAX_VERIFIERS};
 
 /// A lower-difficulty RandomX proof for one parent, height and payout lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -45,6 +45,73 @@ impl Share {
     }
 }
 
+/// A verifier attestation (OM-REHEARSAL only): proof that the owner rebuilt
+/// the parent block's five-minute sine, bound to a share-difficulty RandomX
+/// proof so fake verifiers cost real work. A block's verifiers split its 20%.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Verify {
+    pub owner: Hash,
+    pub nonce: u64,
+}
+
+/// SHA3 digest of the whole canonical waveform of a block's tape (its wave seed).
+pub fn sine_digest(wave_seed: &Hash) -> Hash {
+    qoin_primitives::tape_b::pcm_digest(wave_seed)
+}
+
+impl Verify {
+    /// parent_sine is sine_digest of the parent block's wave seed.
+    pub fn valid_on(&self, net: Hash, parent: Hash, parent_sine: Hash, height: u64, bits: u64, worker: &mut Worker) -> R<bool> {
+        if self.owner == EMPTY {
+            return Err("empty verifier owner");
+        }
+        if net != rehearsal_id() {
+            return Err("verifiers are only on OM-REHEARSAL");
+        }
+        if height == 0 || parent_sine == EMPTY {
+            return Err("no parent sine to verify");
+        }
+        let challenge = TapeAHeader {
+            magic: REHEARSAL_MAGIC,
+            protocol_version: 2,
+            active_suite_flags: ML,
+            height,
+            prev_block_id: parent,
+            timestamp: 0,
+            compact_target_u64: bits,
+            tx_merkle_root: hash(&[b"QOIN/VERIFY/1", &net, &self.owner, &parent_sine]),
+            nonce: self.nonce,
+        };
+        let weight = share_work(work(bits).ok_or("verify target")?);
+        let digest = worker.digest(&challenge, &net)?;
+        let draw = u64::from_be_bytes(digest[..8].try_into().unwrap());
+        Ok(u128::from(draw) < (1u128 << 64) / u128::from(weight))
+    }
+}
+
+fn canonical_verifiers(v: &[Verify]) -> R<()> {
+    if v.len() > MAX_VERIFIERS
+        || v.iter().any(|x| x.owner == EMPTY)
+        || v.windows(2).any(|w| w[0].owner >= w[1].owner)
+    {
+        return Err("noncanonical verifiers");
+    }
+    Ok(())
+}
+
+pub(super) fn parse_verifiers(b: &mut &[u8]) -> R<Vec<Verify>> {
+    let count = usize::from(take::<1>(b)?[0]);
+    if count > MAX_VERIFIERS {
+        return Err("too many verifiers");
+    }
+    let mut v = Vec::with_capacity(count);
+    for _ in 0..count {
+        v.push(Verify { owner: take(b)?, nonce: u64::from_le_bytes(take(b)?) });
+    }
+    canonical_verifiers(&v)?;
+    Ok(v)
+}
+
 fn canonical(shares: &[Share]) -> R<()> {
     if shares.len() > MAX_SHARES
         || shares.iter().any(|s| s.owner == EMPTY)
@@ -86,6 +153,32 @@ impl Block {
         }
         out
     }
+    pub fn verifiers(&self) -> &[Verify] {
+        &self.verifiers
+    }
+    pub(super) fn verifier_bytes(&self) -> Vec<u8> {
+        if self.h.magic != REHEARSAL_MAGIC {
+            return vec![];
+        }
+        let mut out = vec![self.verifiers.len() as u8];
+        for v in &self.verifiers {
+            out.extend_from_slice(&v.owner);
+            out.extend_from_slice(&v.nonce.to_le_bytes());
+        }
+        out
+    }
+    /// One attestation per owner; sorted by owner.
+    pub fn include_verifiers(&mut self, mut v: Vec<Verify>) -> R<()> {
+        if self.h.magic != REHEARSAL_MAGIC || self.salt != EMPTY {
+            return Err("expected unsealed OM-REHEARSAL template");
+        }
+        v.sort_unstable();
+        v.dedup_by(|a, b| a.owner == b.owner);
+        canonical_verifiers(&v)?;
+        self.verifiers = v;
+        self.h.tx_merkle_root = self.base_root(&self.wave_network());
+        Ok(())
+    }
     pub fn include_shares(&mut self, mut shares: Vec<Share>) -> R<()> {
         if !shared_magic(self.h.magic) || self.salt != EMPTY {
             return Err("expected unsealed OM template");
@@ -112,6 +205,26 @@ impl Block {
 }
 
 impl State {
+    /// Digest of the parent block's sine, for verifier challenges (EMPTY at genesis).
+    pub fn parent_sine(&self) -> Hash {
+        if self.parent_wave == EMPTY { EMPTY } else { sine_digest(&self.parent_wave) }
+    }
+    pub(super) fn check_verifiers(&self, b: &Block, worker: &mut Worker) -> R<()> {
+        if b.verifiers.is_empty() {
+            return Ok(());
+        }
+        if self.net != rehearsal_id() {
+            return Err("verifiers off this network");
+        }
+        canonical_verifiers(&b.verifiers)?;
+        let (bits, sine) = (self.bits()?, self.parent_sine());
+        for v in &b.verifiers {
+            if !v.valid_on(self.net, self.parent, sine, self.next, bits, worker)? {
+                return Err("invalid verifier proof");
+            }
+        }
+        Ok(())
+    }
     pub(super) fn check_shares(&self, b: &Block, worker: &mut Worker) -> R<()> {
         if !shared_network(self.net) {
             return if b.shares.is_empty() {
@@ -187,5 +300,54 @@ mod tests {
         assert!(start
             .verify(&Block::parse(&corrupt).unwrap(), &mut worker)
             .is_err());
+    }
+    #[test]
+    fn rehearsal_verifiers_take_twenty_percent() {
+        let start = State::new(rehearsal_id());
+        let mut worker = Worker::default();
+        let seal = |b: &mut Block, worker: &mut Worker, net: &Hash| {
+            b.seal([3; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
+            while !worker.valid(&b.h, net).unwrap() {
+                b.h.nonce += 1;
+            }
+        };
+        // Genesis has no parent sine, so no verifier can attest to it.
+        assert_eq!(start.parent_sine(), EMPTY);
+        let mut g = start.template([1; 32], None, 1798761600).unwrap();
+        let mut early = g.clone();
+        early.include_verifiers(vec![Verify { owner: [5; 32], nonce: 0 }]).unwrap();
+        seal(&mut early, &mut worker, &start.net);
+        assert!(start.verify(&early, &mut worker).is_err());
+        seal(&mut g, &mut worker, &start.net);
+        let s1 = start.verify(&Block::parse(&g.bytes()).unwrap(), &mut worker).unwrap();
+        assert_eq!(s1.parent_sine(), sine_digest(&g.wave_seed()));
+
+        let mut b = s1.template([1; 32], None, 1798761600 + 300).unwrap();
+        let bits = s1.bits().unwrap();
+        let mut v = Verify { owner: [5; 32], nonce: 0 };
+        while !v.valid_on(s1.net, s1.parent, s1.parent_sine(), s1.next, bits, &mut worker).unwrap() {
+            v.nonce += 1;
+        }
+        // A proof made against the wrong sine does not count.
+        let mut wrong = Verify { owner: [6; 32], nonce: 0 };
+        while !wrong.valid_on(s1.net, s1.parent, [9; 32], s1.next, bits, &mut worker).unwrap() {
+            wrong.nonce += 1;
+        }
+        let mut bad = b.clone();
+        bad.include_verifiers(vec![v, wrong]).unwrap();
+        seal(&mut bad, &mut worker, &s1.net);
+        if !wrong.valid_on(s1.net, s1.parent, s1.parent_sine(), s1.next, bits, &mut worker).unwrap() {
+            assert_eq!(s1.verify(&bad, &mut worker).err(), Some("invalid verifier proof"));
+        }
+        b.include_verifiers(vec![v, v]).unwrap();
+        assert_eq!(b.verifiers().len(), 1);
+        seal(&mut b, &mut worker, &s1.net);
+        let parsed = Block::parse(&b.bytes()).unwrap();
+        assert_eq!(parsed.bytes(), b.bytes());
+        let s2 = s1.verify(&parsed, &mut worker).unwrap();
+        let fifth = parsed.payout / 5;
+        assert_eq!(s2.coins[&parsed.reward_id([5; 32])].value, fifth);
+        let miner: u64 = s2.coins.values().filter(|c| c.owner == [1; 32]).map(|c| c.value).sum();
+        assert_eq!(miner + fifth, g.payout + parsed.payout);
     }
 }
