@@ -17,7 +17,8 @@ done
 [[ -n $PEER && $PEER != *:* ]] && PEER=$PEER:$PORT
 cargo build --release --locked -p qoin-node -p frostweaver -p icelynx
 bin=${CARGO_TARGET_DIR:-target}/release
-trap 'trap - EXIT; kill $(jobs -p) 2>/dev/null || true' EXIT
+# Started from a terminal, this script and everything it starts share one process group.
+trap 'trap "" TERM; kill 0' EXIT
 trap 'exit 0' INT TERM
 mkdir -p "$DATA"
 QOIN_PUBLIC_ADDR=0.0.0.0:$PORT QOIN_PEERS=$PEER "$bin/qoin-node" "$DATA" "$RPC" OM-REHEARSAL &
