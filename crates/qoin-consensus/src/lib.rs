@@ -46,6 +46,28 @@ pub(crate) fn fair_net_magic(net: Hash) -> [u8; 4] {
 pub fn phased(net: Hash) -> bool {
     net == qtst() || monetary_network(net)
 }
+/// Earliest genesis time a phased network accepts: 2026-12-17 00:00 UTC, the
+/// QTST launch floor. ASERT measures every later block against its genesis
+/// time, so a backdated genesis would make the chain look years behind
+/// schedule and leave difficulty at its easiest for good.
+pub const GENESIS_FLOOR: u64 = 1_797_465_600;
+/// Latest time any block may carry: 9999-12-31 23:59:59 UTC. Anything later
+/// cannot be fed to the difficulty math and would leave the chain stuck.
+pub const MAX_TIMESTAMP: u64 = 253_402_300_799;
+/// How far a new block may run ahead of the receiving node's own clock.
+/// Phased networks allow none; the fixed-difficulty dev networks allow two
+/// minutes. Only the node's own clock counts: peers cannot shift it.
+pub fn max_future_drift(net: Hash) -> u64 {
+    if phased(net) { 0 } else { 120 }
+}
+/// Admission check against the receiving node's clock. Not part of
+/// `State::verify`, which must give every node the same answer.
+pub fn check_clock(timestamp: u64, clock: u64, drift: u64) -> R<()> {
+    if timestamp > clock.saturating_add(drift) {
+        return Err("future timestamp");
+    }
+    Ok(())
+}
 /// Normal anchored payments must use one of the last 3 block hashes.
 pub const SPEND_WINDOW: usize = 3;
 /// SINEd payments may use any of the last 288 block hashes (24 hours at 300 s).
@@ -743,6 +765,12 @@ impl State {
     }
     fn transition(&self, b: &Block) -> R<Self> {
         let h = &b.h;
+        if h.timestamp > MAX_TIMESTAMP {
+            return Err("timestamp out of range");
+        }
+        if self.next == 0 && phased(self.net) && h.timestamp < GENESIS_FLOOR {
+            return Err("genesis is older than this network allows");
+        }
         self.check_spacing(h.timestamp)?;
         let fees = b.tx.as_ref().map_or(0, |t| t.fee);
         let subsidy = self.subsidy();
@@ -937,6 +965,79 @@ mod tests {
             s.transition(&s.template(owner, Some(p), 2).unwrap()),
             Err("missing or spent input")
         );
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+    // Mine a block at `time` on top of `s`, header checks only.
+    fn at(s: &State, time: u64) -> R<State> {
+        s.transition(&s.template([1; 32], None, time)?)
+    }
+    #[test]
+    fn no_backdating_on_phased_networks() {
+        let g = at(&State::new(qtst()), GENESIS_FLOOR).unwrap();
+        let b1 = at(&g, g.timestamp + 300).unwrap();
+        // Earlier than its parent, equal to it, or under 300 s after it: refused.
+        for early in [b1.timestamp - 1, b1.timestamp, b1.timestamp + 299] {
+            assert!(b1
+                .transition(&{
+                    let mut b = b1.template([1; 32], None, b1.timestamp + 300).unwrap();
+                    b.h.timestamp = early;
+                    b.h.tx_merkle_root = b.root(&b1.net);
+                    b
+                })
+                .is_err());
+        }
+        assert!(at(&b1, b1.timestamp + 300).is_ok());
+    }
+    #[test]
+    fn genesis_cannot_be_backdated() {
+        for net in [qtst(), rehearsal_id(), om_id(), mainnet_id()] {
+            assert!(phased(net));
+            let s = State::new(net);
+            let mut b = s.template([1; 32], None, GENESIS_FLOOR).unwrap();
+            for old in [0, 1, GENESIS_FLOOR - 1] {
+                b.h.timestamp = old;
+                assert!(s.transition(&b).is_err(), "net {net:?} took genesis at {old}");
+            }
+        }
+        // The rehearsal genesis that already runs on test phones is after the floor.
+        let s = State::new(rehearsal_id());
+        assert_eq!(
+            s.transition(&s.template([1; 32], None, GENESIS_FLOOR - 1).unwrap()),
+            Err("genesis is older than this network allows")
+        );
+        assert!(at(&s, 1_798_254_655).is_ok());
+        // Fixed-difficulty dev networks keep their old rule.
+        assert!(at(&State::new([2; 32]), 1).is_ok());
+    }
+    #[test]
+    fn timestamps_stay_in_range() {
+        let dev = State::new([2; 32]);
+        assert_eq!(at(&dev, MAX_TIMESTAMP + 1).err(), Some("timestamp out of range"));
+        assert_eq!(at(&dev, u64::MAX).err(), Some("timestamp out of range"));
+        let last = at(&dev, MAX_TIMESTAMP).unwrap();
+        assert!(at(&last, MAX_TIMESTAMP).is_ok());
+        // A phased chain at the very last allowed second still computes its difficulty.
+        let g = at(&State::new(qtst()), GENESIS_FLOOR).unwrap();
+        let far = at(&g, MAX_TIMESTAMP).unwrap();
+        assert!(far.bits().is_ok());
+        assert_eq!(at(&far, MAX_TIMESTAMP + 300).err(), Some("timestamp out of range"));
+    }
+    #[test]
+    fn clock_limits() {
+        assert_eq!(max_future_drift(qtst()), 0);
+        assert_eq!(max_future_drift(rehearsal_id()), 0);
+        assert_eq!(max_future_drift([2; 32]), 120);
+        let now = 1_800_000_000;
+        assert!(check_clock(now, now, 0).is_ok());
+        assert_eq!(check_clock(now + 1, now, 0), Err("future timestamp"));
+        assert!(check_clock(now + 120, now, 120).is_ok());
+        assert_eq!(check_clock(now + 121, now, 120), Err("future timestamp"));
+        // A clock at the top of u64 cannot wrap around and refuse everything.
+        assert!(check_clock(u64::MAX, u64::MAX, 120).is_ok());
     }
 }
 
@@ -1425,7 +1526,7 @@ fn registry_non_qtst_network_binding() {
 #[test]
 fn candidate_subsidy_and_maturity() {
     let mut state = State::new(mainnet_id());
-    let mut b = state.template([1; 32], None, 300).unwrap();
+    let mut b = state.template([1; 32], None, GENESIS_FLOOR).unwrap();
     assert_eq!(b.payout, 1_337_013_370);
     assert_eq!(b.h.magic, MAINNET_MAGIC);
     assert_eq!(state.issued, 0);

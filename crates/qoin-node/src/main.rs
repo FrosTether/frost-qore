@@ -135,11 +135,11 @@ impl Chain {
         if self.entries.contains_key(&id) {
             return Err("duplicate block".into());
         }
-        // Future-timestamp checks are admission policy for new blocks only.
-        if persist
-            && b.h.timestamp > clock.saturating_add(if phased(self.initial.net) { 0 } else { 120 })
-        {
-            return Err("future timestamp".into());
+        // Future-timestamp checks are admission policy for new blocks only, and
+        // use this node's own clock. Reloading saved blocks must work even with a
+        // wrong clock (see restart_and_recovery_without_receipts_or_clock).
+        if persist {
+            qoin_consensus::check_clock(b.h.timestamp, clock, qoin_consensus::max_future_drift(self.initial.net))?;
         }
         let (parent, prev) = if b.h.prev_block_id == self.initial.net {
             (&self.initial, EMPTY)
@@ -460,7 +460,7 @@ fn main() -> R<()> {
             File::open(path)?.take(qoin_consensus::MAX_BLOCK_BYTES as u64 + 1).read_to_end(&mut raw)?;
             if raw.len() > qoin_consensus::MAX_BLOCK_BYTES { return Err("oversize OM block".into()); }
             let block = Block::parse(&raw)?;
-            if block.h.timestamp > now()? {return Err("future timestamp".into());}
+            qoin_consensus::check_clock(block.h.timestamp, now()?, qoin_consensus::max_future_drift(state.net))?;
             state = state.verify(&block, &mut verifier)?;
             println!("height={} reveal={:016X} issued={}", block.h.height, block.reveal(), state.issued);
             for (id,coin) in &state.coins {
