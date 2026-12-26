@@ -239,13 +239,13 @@ impl Chain {
                 }
                 Ok("counted for an upcoming block".into())
             }
-            ["verify-job"] if s.net == qoin_consensus::rehearsal_id() => {
+            ["verify-job"] if qoin_consensus::fair_network(s.net) => {
                 let (parent, next, bits) = (s.parent, s.next, s.bits()?);
                 let sine = match self.sine { Some((p, d)) if p == parent => d, _ => s.parent_sine() };
                 self.sine = Some((parent, sine));
                 Ok(format!("{} {} {} {}", hex::encode(parent), next, bits, hex::encode(sine)))
             }
-            ["verify", parent, owner, nonce] if s.net == qoin_consensus::rehearsal_id() => {
+            ["verify", parent, owner, nonce] if qoin_consensus::fair_network(s.net) => {
                 let v = qoin_consensus::Verify { owner: parse_hash(owner)?, nonce: nonce.parse()? };
                 let (net, open, closed) = (s.net, s.open_job()?, s.proof_job()?);
                 let (job, queue) = match (parse_hash(parent)?, closed) {
@@ -267,7 +267,7 @@ impl Chain {
                 Ok("counted for an upcoming block".into())
             }
             // Proofs waiting here, as commands a peer can check and add to its own node.
-            ["pool"] if s.net == qoin_consensus::rehearsal_id() => {
+            ["pool"] if qoin_consensus::fair_network(s.net) => {
                 let mut lines = vec!["POOL".to_owned()];
                 for (parent, shares, verifiers) in [(s.parent, &self.pending, &self.verifiers), (self.ready.0, &self.ready.1, &self.ready.2)] {
                     let p = hex::encode(parent);
@@ -293,6 +293,8 @@ impl Chain {
                     "OM-SHARED"
                 } else if s.net == qoin_consensus::rehearsal_id() {
                     "OM-REHEARSAL"
+                } else if qoin_consensus::genesis_network(s.net) {
+                    "GENESIS-TEST"
                 } else if s.net == mainnet_id() {
                     "QOIN-RC"
                 } else if s.net == qtst() {
@@ -369,17 +371,20 @@ impl Chain {
                     .ok_or("clock")?;
                 let mut b = s.template(parse_hash(miner)?, tx, ts)?;
                 if qoin_consensus::shared_network(s.net) {
-                    let closed = s.net == qoin_consensus::rehearsal_id();
+                    let closed = qoin_consensus::fair_network(s.net);
                     b.include_shares(if closed { self.ready.1.list() } else { self.pending.list() })?;
                 }
-                if s.net == qoin_consensus::rehearsal_id() {
+                if qoin_consensus::fair_network(s.net) {
                     b.include_verifiers(self.ready.2.list())?;
                 }
-                if s.net == qoin_consensus::rehearsal_id() {
+                if qoin_consensus::fair_network(s.net) {
                     let tone = tone_arg(rest.first().copied())?;
-                    b.set_tone(if tone == qoin_consensus::NO_TONE { return Err("OM-REHEARSAL templates name the winner's solfeggio (174..963 Hz)".into()) } else { tone })?;
+                    b.set_tone(if tone == qoin_consensus::NO_TONE { return Err("fair-launch templates name the winner's solfeggio (174..963 Hz)".into()) } else { tone })?;
                 } else if !rest.is_empty() {
-                    return Err("only OM-REHEARSAL records a solfeggio".into());
+                    return Err("only fair-launch chains record a solfeggio".into());
+                }
+                if s.next == 0 && qoin_consensus::genesis_network(s.net) {
+                    b.tune_genesis()?;
                 }
                 let bytes = hex::encode(b.bytes());
                 if strict {
@@ -497,7 +502,7 @@ fn main() -> R<()> {
         return Ok(());
     }
     if a.len() != 4 {
-        return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC|OM-REHEARSAL".into());
+        return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC|OM-REHEARSAL|GENESIS-TEST".into());
     }
     let net = if matches!(a[3].as_str(), "QOIN-RC" | "QOIN-RC-EMPTY") {
         mainnet_id()
@@ -507,6 +512,11 @@ fn main() -> R<()> {
         // Private, zero-value run of the OM shared-reward rules on its own
         // network id. Loopback only, like every other mode of this node.
         qoin_consensus::rehearsal_id()
+    } else if a[3] == "GENESIS-TEST" {
+        let charter = qoin_consensus::load_charter()?;
+        println!("charter {} tone={}Hz not-before={} invite={}-of-{}", charter.name, charter.tone_hz(),
+            charter.not_before, charter.invite_threshold, charter.invite_keys.len());
+        charter.network
     } else {
         parse_hash(&a[3])?
     };
@@ -530,6 +540,8 @@ fn main() -> R<()> {
             "QTST"
         } else if net == qoin_consensus::rehearsal_id() {
             "OM-REHEARSAL"
+        } else if qoin_consensus::genesis_network(net) {
+            "GENESIS-TEST"
         } else {
             "QDEV"
         })
