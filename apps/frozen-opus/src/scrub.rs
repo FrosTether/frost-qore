@@ -319,7 +319,8 @@ mod tests {
                 "Maple",
                 "dana.w",
                 "867-5309",
-                "4111",
+                // Both groups: one alone can turn up by chance in a random stand-in.
+                "4111 1111",
                 "123-45-6789",
                 "10.20.30.40",
                 "Priya",
