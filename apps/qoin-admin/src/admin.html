@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>FrostQore admin</title>
+<style>
+  :root { color-scheme: light dark; --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --dim:#8b949e; --ok:#3fb950; --warn:#d29922; --bad:#f85149; --accent:#58a6ff; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f8fa; --panel:#fff; --line:#d0d7de; --text:#1f2328; --dim:#59636e; --ok:#1a7f37; --warn:#9a6700; --bad:#cf222e; --accent:#0969da; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:16px; margin:0; }
+  header .grow { flex:1; }
+  main { max-width:1100px; margin:0 auto; padding:20px; display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:16px; min-width:0; }
+  section.wide { grid-column:1 / -1; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--dim); margin:0 0 12px; }
+  dl { display:grid; grid-template-columns:max-content 1fr; gap:6px 14px; margin:0; }
+  dt { color:var(--dim); }
+  dd { margin:0; overflow-wrap:anywhere; }
+  .mono { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12.5px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-weight:500; }
+  td.mono { overflow-wrap:anywhere; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; border:1px solid currentColor; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  button, input { font:inherit; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); padding:6px 10px; }
+  button { cursor:pointer; } button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.6; cursor:default; }
+  form { display:flex; gap:8px; margin-bottom:12px; }
+  form input { flex:1; min-width:0; }
+  #login { max-width:420px; margin:12vh auto; }
+  .msg { color:var(--dim); margin-top:8px; overflow-wrap:anywhere; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>FrostQore admin</h1>
+  <span id="net" class="pill hidden"></span>
+  <span class="grow"></span>
+  <span id="updated" class="msg"></span>
+  <button id="refresh" class="hidden">Refresh</button>
+  <button id="logout" class="hidden">Sign out</button>
+</header>
+
+<section id="login">
+  <h2>Sign in</h2>
+  <form id="login-form">
+    <input id="token" type="password" placeholder="Admin token" autocomplete="current-password" required>
+    <button class="primary">Open</button>
+  </form>
+  <div class="msg">The token is the QOIN_ADMIN_TOKEN this controller was started with. It stays in this browser tab only.</div>
+  <div id="login-msg" class="msg bad"></div>
+</section>
+
+<main id="app" class="hidden">
+  <section>
+    <h2>Node</h2>
+    <dl id="node"></dl>
+  </section>
+  <section>
+    <h2>Services</h2>
+    <dl id="services"></dl>
+  </section>
+  <section class="wide">
+    <h2>Peers</h2>
+    <table><thead><tr><th>Peer</th><th>State</th><th>Height</th><th>Chainwork</th><th>Latency</th><th></th></tr></thead><tbody id="peers"></tbody></table>
+    <div id="sync-msg" class="msg"></div>
+  </section>
+  <section class="wide">
+    <h2>Recent blocks</h2>
+    <table><thead><tr><th>Height</th><th>Time (UTC)</th><th>Miner</th><th>Payout</th><th>Shares</th><th>Block id</th></tr></thead><tbody id="blocks"></tbody></table>
+  </section>
+  <section class="wide">
+    <h2>Look up an address or name</h2>
+    <form id="lookup-form">
+      <input id="q" placeholder="64-hex public lock, QME1:… id, or name" required>
+      <button class="primary">Look up</button>
+    </form>
+    <div id="lookup"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let token = sessionStorage.getItem("qoin-admin-token") || "";
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  if (cls) e.className = cls;
+  return e;
+}
+function row(cells) {
+  const tr = document.createElement("tr");
+  for (const c of cells) tr.append(c instanceof Node ? (c.tagName === "TD" || c.tagName === "TH" ? c : wrap(c)) : el("td", c));
+  return tr;
+}
+function wrap(node) { const td = document.createElement("td"); td.append(node); return td; }
+function mono(text) { return el("td", text, "mono"); }
+function pill(text, cls) { return el("span", text, "pill " + cls); }
+function short(h) { return h && h.length > 20 ? h.slice(0, 10) + "…" + h.slice(-6) : h; }
+function pairs(dl, items) {
+  dl.replaceChildren();
+  for (const [k, v, cls] of items) {
+    dl.append(el("dt", k));
+    const dd = v instanceof Node ? (() => { const d = el("dd"); d.append(v); return d; })() : el("dd", v, cls);
+    dl.append(dd);
+  }
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { Authorization: "Bearer " + token } });
+  if (r.status === 401) { signOut("That token was not accepted."); throw new Error("unauthorized"); }
+  const text = await r.text();
+  let body; try { body = JSON.parse(text); } catch { body = { error: text }; }
+  if (!r.ok) throw new Error(body.error || r.statusText);
+  return body;
+}
+
+function signOut(msg) {
+  token = ""; sessionStorage.removeItem("qoin-admin-token");
+  for (const id of ["app", "refresh", "logout", "net"]) $(id).classList.add("hidden");
+  $("login").classList.remove("hidden");
+  $("login-msg").textContent = msg || "";
+}
+
+const relationClass = { "in sync": "ok", "behind": "ok", "ahead": "warn", "same work, different tip": "warn", "different network": "bad" };
+
+async function loadOverview() {
+  const o = await api("/api/overview");
+  const s = o.status;
+  $("net").textContent = s.network; $("net").classList.remove("hidden");
+  pairs($("node"), [
+    ["Address", o.node, "mono"],
+    ["Network", s.network],
+    ["Network id", short(s.network_id), "mono"],
+    ["Height", s.height],
+    ["Tip", short(s.tip), "mono"],
+    ["Issued", s.issued + " QOIN"],
+    ["Chainwork", s.chainwork],
+    ["Peer sync", o.syncable ? "allowed" : "loopback only"],
+  ]);
+  const services = [["Node RPC", pill("up", "ok")]];
+  if (o.icelynx) services.push(["IceLynx " + o.icelynx.addr, o.icelynx.healthy ? pill("healthy", "ok") : pill(o.icelynx.error || "down", "bad")]);
+  else services.push(["IceLynx", "not configured (set QOIN_ICELYNX)"]);
+  services.push(["Peers up", o.peers.filter(p => p.reachable).length + " of " + o.peers.length]);
+  pairs($("services"), services);
+
+  const tb = $("peers"); tb.replaceChildren();
+  if (!o.peers.length) {
+    const td = el("td", "No peers configured. Start the controller with QOIN_PEERS=host:port,…"); td.colSpan = 6;
+    tb.append(row([td]));
+  }
+  for (const p of o.peers) {
+    const btn = el("button", "Sync now");
+    btn.disabled = !p.reachable || !o.syncable || p.relation !== "ahead";
+    btn.title = btn.disabled ? "Sync is offered when a reachable peer has more chainwork" : "Pull this peer's heavier chain into the node";
+    btn.onclick = () => syncPeer(p.addr, btn);
+    if (p.reachable) {
+      tb.append(row([mono(p.addr), pill(p.relation, relationClass[p.relation] || "warn"), el("td", p.status.height), el("td", p.status.chainwork), el("td", p.ms + " ms"), btn]));
+    } else {
+      tb.append(row([mono(p.addr), pill("unreachable", "bad"), el("td", "–"), el("td", "–"), el("td", p.error), btn]));
+    }
+  }
+}
+
+async function loadBlocks() {
+  const b = await api("/api/blocks?last=15");
+  const tb = $("blocks"); tb.replaceChildren();
+  if (!b.blocks.length) { const td = el("td", "No blocks yet."); td.colSpan = 6; tb.append(row([td])); }
+  for (const x of b.blocks) {
+    const t = new Date(x.time * 1000).toISOString().replace("T", " ").slice(0, 19);
+    tb.append(row([el("td", x.height), el("td", t), mono(short(x.miner)), el("td", x.payout), el("td", x.shares), mono(short(x.id))]));
+  }
+}
+
+async function refresh() {
+  $("refresh").disabled = true;
+  try {
+    await Promise.all([loadOverview(), loadBlocks()]);
+    $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+  } catch (e) {
+    if (e.message !== "unauthorized") $("updated").textContent = "Node error: " + e.message;
+  } finally { $("refresh").disabled = false; }
+}
+
+async function syncPeer(addr, btn) {
+  btn.disabled = true; $("sync-msg").textContent = "Syncing from " + addr + "…";
+  try {
+    const r = await api("/api/sync?peer=" + encodeURIComponent(addr), { method: "POST" });
+    $("sync-msg").textContent = addr + ": " + r.result;
+  } catch (e) { $("sync-msg").textContent = addr + ": " + e.message; }
+  refresh();
+}
+
+$("lookup-form").onsubmit = async ev => {
+  ev.preventDefault();
+  const out = $("lookup"); out.replaceChildren(el("div", "Looking up…", "msg"));
+  try {
+    const r = await api("/api/lookup?q=" + encodeURIComponent($("q").value));
+    const dl = el("dl");
+    pairs(dl, [["Public lock", r.owner, "mono"], ["Name", r.name || "–"], ["Available", r.available + " QOIN"], ["Immature", r.immature + " QOIN"], ["Coins", r.coins.length]]);
+    out.replaceChildren(dl);
+    if (r.coins.length) {
+      const t = el("table");
+      t.append(row([el("th", "Coin id"), el("th", "Amount"), el("th", "Unlocks at height")]));
+      for (const c of r.coins) t.append(row([mono(short(c.id)), el("td", c.amount), el("td", c.unlock)]));
+      out.append(t);
+    }
+  } catch (e) { if (e.message !== "unauthorized") out.replaceChildren(el("div", e.message, "msg bad")); }
+};
+
+$("login-form").onsubmit = ev => {
+  ev.preventDefault();
+  token = $("token").value.trim(); $("token").value = "";
+  sessionStorage.setItem("qoin-admin-token", token);
+  start();
+};
+$("logout").onclick = () => signOut();
+$("refresh").onclick = refresh;
+
+function start() {
+  $("login").classList.add("hidden");
+  for (const id of ["app", "refresh", "logout"]) $(id).classList.remove("hidden");
+  refresh();
+}
+setInterval(() => { if (token) refresh(); }, 20000);
+if (token) start();
+</script>
+</body>
+</html>

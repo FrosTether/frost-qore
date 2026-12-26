@@ -839,7 +839,7 @@ impl Desk {
  ui.separator();
  ui.label("Send from one unlocked output. Enter your password above to sign.");
  if self.net==qoin_consensus::qtst(){
- ui.colored_label(CYAN,format!("ML-DSA-65   •   Sign now for heights {} through {}   •   Anchor {}",self.height,self.height.saturating_add(2),short(&hex::encode(self.tip))));
+ ui.colored_label(CYAN,format!("ML-DSA-87   •   Sign now for heights {} through {}   •   Anchor {}",self.height,self.height.saturating_add(2),short(&hex::encode(self.tip))));
  ui.small("If this block leaves the chain or the window expires, check the balance before signing again.");
  }
  ui.label("Destination lock");ui.add(egui::TextEdit::singleline(&mut self.to).desired_width(f32::INFINITY));

@@ -1,0 +1,52 @@
+name: FrozenGPT Android APK
+on:
+  push:
+    branches: [main, frozengpt-apk]
+    paths: ["android/frozengpt/**", ".github/workflows/frozengpt-apk.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: frozengpt-apk-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build FrozenGPT.apk
+        env:
+          KEYSTORE_B64: ${{ secrets.FROZENGPT_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.FROZENGPT_STORE_PASS }}
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          yes | sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          export STORE="$RUNNER_TEMP/frozengpt.p12"
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" ]]; then
+            # Stable key: phones can install each new build over the old one.
+            echo "$KEYSTORE_B64" | base64 -d > "$STORE"
+            export STORE_PASS="$KEYSTORE_PASS"
+          else
+            # No FROZENGPT_KEYSTORE_B64 secret yet: one-off key. Uninstall the old app before installing a new build.
+            export STORE_PASS="$(openssl rand -hex 24)"
+            keytool -genkeypair -keystore "$STORE" -storetype PKCS12 -storepass:env STORE_PASS -alias frozengpt -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=FrozenGPT CI build"
+          fi
+          bash android/frozengpt/build.sh
+          mkdir -p dist
+          cp android/frozengpt/out/FrozenGPT.apk dist/
+          (cd dist && sha256sum FrozenGPT.apk > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frozengpt-android-apk
+          path: dist/
+          if-no-files-found: error
+      - name: Publish to the frozengpt-android release for direct download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view frozengpt-android >/dev/null 2>&1 || \
+            gh release create frozengpt-android --prerelease --target "$GITHUB_SHA" --title "FrozenGPT for Android" \
+              --notes "FrozenGPT Android app (https://frozengpt.finux.tech). Download FrozenGPT.apk on your phone and open it to install. Replaced on every build."
+          gh release upload frozengpt-android dist/FrozenGPT.apk dist/SHA256SUMS --clobber

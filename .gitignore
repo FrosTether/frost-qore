@@ -19,3 +19,4 @@ __pycache__/
 .env
 android/out/
 android/weaver/out/
+android/frozengpt/out/

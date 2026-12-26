@@ -39,7 +39,7 @@ jobs:
       - name: Package local development suite
         run: |
           mkdir -p dist/qoin/bin
-          for exe in qoin-node frostweaver icelynx qoinlocker qoin-tape-b qoin-identity qoin-genesis qoin-desktop; do
+          for exe in qoin-node qoin-admin frostweaver icelynx qoinlocker qoin-tape-b qoin-identity qoin-genesis qoin-desktop; do
             cp "target/release/$exe" dist/qoin/bin/
           done
           cp -a start.sh scripts docs README.md LICENSE PATENTS.md TRADEMARKS.md dist/qoin/

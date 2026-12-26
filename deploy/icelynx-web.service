@@ -1,5 +1,5 @@
 [Unit]
-Description=IceLynx web view (read-only) for see.finux.tech
+Description=Frost.it chain explorer web view (read-only) for see.finux.tech
 After=network.target frost-qore-rehearsal.service
 
 [Service]

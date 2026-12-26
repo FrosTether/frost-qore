@@ -132,7 +132,7 @@ impl Worker {
 }
 // Zero-issuance network anchor. The first rewarded block is height zero.
 pub fn qtst() -> Hash {
-    hash(&[b"QOIN/QTST/v5/frostsync40/1337013370/1797465600/201fffff/300/172800/spend-window-3"])
+    hash(&[b"QOIN/QTST/v6/frostsync40/1337013370/1797465600/201fffff/300/172800/spend-window-3/sine-window-288"])
 }
 pub const START: u64 = 0x201fffff;
 pub const FLOOR: u64 = 0x1d010000; // 2^224, bounded private test difficulty
