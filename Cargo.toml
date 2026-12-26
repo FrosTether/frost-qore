@@ -38,3 +38,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# One line changed so it builds with Rust 1.88. See its README.
+[patch.crates-io]
+p3-util = { path = "vendor/p3-util-0.8.0" }

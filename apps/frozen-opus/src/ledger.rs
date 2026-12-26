@@ -5,7 +5,10 @@
 //! rolls to `next`, the owner's next lock. The spent lock is retired for good,
 //! and anything sent to it later follows the same path to its owner. So every
 //! key signs at most once, and late or repeated payments are not lost.
-use crate::{hash, ots, Hash, R};
+//!
+//! Two things are never private: who mined a block, and where its reward goes.
+//! Payments may go through the optional private pool; see `pool`.
+use crate::{hash, ots, pool, Hash, R};
 use borsh::{BorshDeserialize, BorshSerialize};
 use qoin_primitives::asert::{next_asert_target, TARGET_BLOCK_SPACING, U256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -17,18 +20,19 @@ const EMISSION_SHIFT: u32 = 20;
 pub const MATURITY: u64 = 10;
 pub const FEE_PER_BYTE: u64 = 10;
 pub const MAX_IO: usize = 16;
-pub const MAX_BLOCK: usize = 256 * 1024;
+pub const MAX_BLOCK: usize = 640 * 1024;
 const MAX_POOL: usize = 1000;
 const MAX_FUTURE: u64 = 120;
-/// About 16 hashes per block to begin with.
+/// About 64 hashes per block to begin with. Easier than that, signed blocks
+/// come faster than one Opus link can carry them.
 const EASIEST: Hash = {
     let mut t = [0xff; 32];
-    t[0] = 0x0f;
+    t[0] = 0x03;
     t
 };
 
 pub fn network() -> Hash {
-    hash(&[b"FROZEN-OPUS/OPUS-REHEARSAL/v1/zero-value/300/172800/shift-20/lmots-w8"])
+    hash(&[b"FROZEN-OPUS/OPUS-REHEARSAL/v2/zero-value/300/172800/shift-20/lmots-w8/ml-dsa-87-miners/stark-pool"])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -42,23 +46,44 @@ pub struct Body {
     pub to: Vec<Out>,
     pub next: Hash,
     pub fee: u64,
+    /// The private side; empty for ordinary payments. `spend` takes notes out
+    /// of the pool that had `root`, and `notes` puts new ones in.
+    pub root: Hash,
+    pub spend: Vec<pool::Spent>,
+    pub notes: Vec<pool::Note>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Tx {
     pub body: Body,
     pub sigs: Vec<ots::Signature>,
+    /// One STARK for each private spend.
+    pub proofs: Vec<Vec<u8>>,
 }
 impl Body {
     pub fn id(&self) -> Hash {
         hash(&[
-            b"FROZEN-OPUS/TX/1",
+            b"FROZEN-OPUS/TX/2",
             &network(),
             &borsh::to_vec(self).unwrap(),
         ])
     }
+    /// An ordinary public payment. The caller sets the fee.
+    pub fn public(from: Vec<Hash>, to: Vec<Out>, next: Hash) -> Self {
+        Self {
+            from,
+            to,
+            next,
+            fee: 0,
+            root: [0; 32],
+            spend: vec![],
+            notes: vec![],
+        }
+    }
     pub fn min_fee(&self) -> u64 {
         const SIG: usize = 16 + 32 + 34 * 32;
-        (borsh::to_vec(self).unwrap().len() + 4 + self.from.len() * SIG) as u64 * FEE_PER_BYTE
+        let proofs = pool::weight(self.spend.len());
+        (borsh::to_vec(self).unwrap().len() + 8 + self.from.len() * SIG + proofs) as u64
+            * FEE_PER_BYTE
     }
 }
 impl Tx {
@@ -68,7 +93,7 @@ impl Tx {
     /// Everything that can be checked without the chain.
     pub fn well_formed(&self) -> R<()> {
         let b = &self.body;
-        if b.from.is_empty()
+        if (b.from.is_empty() && b.spend.is_empty())
             || b.from.len() > MAX_IO
             || b.to.len() > MAX_IO
             || self.sigs.len() != b.from.len()
@@ -93,7 +118,7 @@ impl Tx {
         {
             return Err("a signature doesn't open its lock".into());
         }
-        Ok(())
+        pool::well_formed(&b.root, &b.spend, &b.notes, &self.proofs, &id)
     }
 }
 
@@ -104,20 +129,44 @@ pub struct Header {
     pub time: u64,
     pub target: Hash,
     pub root: Hash,
+    /// Where the reward goes. Always a public lock.
     pub miner: Hash,
+    /// The public identity that must sign this block.
+    pub by: Hash,
     pub nonce: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Block {
     pub header: Header,
     pub txs: Vec<Tx>,
+    /// The miner's ML-DSA-87 key, named by `header.by`, and its signature.
+    pub key: Vec<u8>,
+    pub sig: Vec<u8>,
+}
+impl Block {
+    /// The miner's last step, once the nonce is right.
+    pub fn sign(&mut self, signer: &[u8]) -> R<()> {
+        self.key = qoin_crypto::public(qoin_crypto::ML, signer)?;
+        self.sig = qoin_crypto::sign(qoin_crypto::ML, signer, &self.header.signed())?;
+        Ok(())
+    }
+    fn signature(&self) -> R<()> {
+        if crate::identity(&self.key) != self.header.by {
+            return Err("the block names another miner".into());
+        }
+        qoin_crypto::check(qoin_crypto::ML, &self.key, &self.header.signed(), &self.sig)
+            .map_err(|_| "the miner's signature doesn't hold".into())
+    }
 }
 impl Header {
+    fn signed(&self) -> Hash {
+        hash(&[b"FROZEN-OPUS/MINED/1", &self.id()])
+    }
     pub fn bytes(&self) -> Vec<u8> {
         [&network()[..], &borsh::to_vec(self).unwrap()].concat()
     }
     pub fn id(&self) -> Hash {
-        hash(&[b"FROZEN-OPUS/BLOCK/1", &self.bytes()])
+        hash(&[b"FROZEN-OPUS/BLOCK/2", &self.bytes()])
     }
 }
 pub fn root(txs: &[Tx]) -> Hash {
@@ -153,6 +202,9 @@ pub struct State {
     pending: BTreeMap<u64, (Hash, u64)>,
     issued: u64,
     height: Option<u64>,
+    pool: pool::Pool,
+    /// Blocks mined by each public identity.
+    miners: BTreeMap<Hash, u64>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct LockInfo {
@@ -186,6 +238,12 @@ impl State {
             retired: self.retired.contains_key(l),
         }
     }
+    pub fn pool(&self) -> &pool::Pool {
+        &self.pool
+    }
+    pub fn miners(&self) -> &BTreeMap<Hash, u64> {
+        &self.miners
+    }
     pub fn issued(&self) -> u64 {
         self.issued
     }
@@ -198,7 +256,8 @@ impl State {
         if self.retired.contains_key(&b.next) {
             return Err("the next lock was already used".into());
         }
-        let mut have = 0u64;
+        self.pool.check(&b.root, &b.spend, &b.notes)?;
+        let mut have = pool::atoms(b.spend.iter().map(|s| s.units));
         for l in &b.from {
             if self.retired.contains_key(l) {
                 return Err("this lock was already spent".into());
@@ -208,7 +267,8 @@ impl State {
         let spend =
             b.to.iter()
                 .map(|o| o.atoms)
-                .try_fold(b.fee, u64::checked_add)
+                .chain([b.fee, pool::atoms(b.notes.iter().map(|n| n.units))])
+                .try_fold(0, u64::checked_add)
                 .ok_or("amount too large")?;
         have.checked_sub(spend)
             .ok_or_else(|| "not enough coins".into())
@@ -223,7 +283,7 @@ impl State {
             self.credit(o.lock, o.atoms);
         }
         self.credit(tx.body.next, rest);
-        Ok(())
+        self.pool.apply(&tx.body.spend, &tx.body.notes)
     }
     /// Apply a whole block or leave the state untouched only by the caller's copy.
     fn apply(&mut self, b: &Block) -> R<()> {
@@ -246,11 +306,15 @@ impl State {
         self.issued += reward;
         self.pending.insert(h, (b.header.miner, reward + fees));
         self.height = Some(h);
+        self.pool.seal_block();
+        *self.miners.entry(b.header.by).or_default() += 1;
         Ok(())
     }
     #[cfg(test)]
     fn total(&self) -> u64 {
-        self.balance.values().sum::<u64>() + self.pending.values().map(|p| p.1).sum::<u64>()
+        self.balance.values().sum::<u64>()
+            + self.pending.values().map(|p| p.1).sum::<u64>()
+            + self.pool.atoms()
     }
 }
 
@@ -357,6 +421,7 @@ impl Ledger {
         if borsh::to_vec(&block).unwrap().len() > MAX_BLOCK || root(&block.txs) != h.root {
             return Err("wrong size or transaction root".into());
         }
+        block.signature()?;
         for tx in &block.txs {
             tx.well_formed()?;
         }
@@ -401,21 +466,24 @@ impl Ledger {
             return Err("too many waiting transactions".into());
         }
         self.state.check(&tx)?;
-        if self
-            .pool
-            .values()
-            .any(|p| p.body.from.iter().any(|l| tx.body.from.contains(l)))
-        {
-            return Err("this lock already has a waiting payment".into());
+        let clash = |p: &Tx| {
+            p.body.from.iter().any(|l| tx.body.from.contains(l))
+                || p.body
+                    .spend
+                    .iter()
+                    .any(|s| tx.body.spend.iter().any(|t| t.nullifier == s.nullifier))
+        };
+        if self.pool.values().any(clash) {
+            return Err("this lock or note already has a waiting payment".into());
         }
         tx.well_formed()?;
         self.pool.insert(id, tx);
         Ok(true)
     }
-    /// An unsolved block on the current tip.
-    pub fn template(&self, miner: Hash, now: u64) -> Block {
+    /// An unsolved, unsigned block on the current tip.
+    pub fn template(&self, miner: Hash, by: Hash, now: u64) -> Block {
         let mut state = self.state.clone();
-        let (mut txs, mut size) = (vec![], 1024);
+        let (mut txs, mut size) = (vec![], 8192); // header and signature
         for tx in self.pool.values() {
             let n = borsh::to_vec(tx).unwrap().len();
             if size + n <= MAX_BLOCK && state.apply_tx(tx).is_ok() {
@@ -432,9 +500,15 @@ impl Ledger {
             target: self.target(prev),
             root: root(&txs),
             miner,
+            by,
             nonce: 0,
         };
-        Block { header, txs }
+        Block {
+            header,
+            txs,
+            key: vec![],
+            sig: vec![],
+        }
     }
     /// Recent block ids, then ever wider steps, so a peer can find where we split.
     pub fn locator(&self) -> Vec<Hash> {
@@ -450,7 +524,7 @@ impl Ledger {
         }
         v
     }
-    /// Blocks after the newest one the peer also has, up to about `limit` bytes.
+    /// Blocks after the newest one the peer also has, up to about `limit` bytes but at least one.
     pub fn after(&self, locator: &[Hash], limit: usize) -> Vec<Block> {
         let path = self.path(self.tip());
         let known: HashSet<_> = locator.iter().collect();
@@ -458,13 +532,14 @@ impl Ledger {
             .iter()
             .rposition(|id| known.contains(id))
             .map_or(0, |i| i + 1);
-        let mut size = 0;
+        let (mut size, mut n) = (0, 0);
         path[from..]
             .iter()
             .map(|id| self.blocks[id].block.clone())
             .take_while(|b| {
                 size += borsh::to_vec(b).unwrap().len();
-                size <= limit
+                n += 1;
+                n == 1 || size <= limit
             })
             .collect()
     }
@@ -474,21 +549,29 @@ impl Ledger {
 mod tests {
     use super::*;
     use crate::ots::Key;
+    fn signer() -> &'static [u8] {
+        static S: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        S.get_or_init(|| qoin_crypto::create(qoin_crypto::ML).unwrap().to_vec())
+    }
+    fn me() -> Hash {
+        crate::identity(&qoin_crypto::public(qoin_crypto::ML, signer()).unwrap())
+    }
+    fn template(l: &Ledger, miner: Hash, now: u64) -> Block {
+        let mut b = l.template(miner, me(), now);
+        b.sign(signer()).unwrap();
+        b
+    }
     fn key(n: u8) -> Key {
         Key::from_seed([n; 32])
     }
     fn pay(keys: Vec<Key>, to: Vec<Out>, next: Hash) -> Tx {
-        let mut body = Body {
-            from: keys.iter().map(Key::lock).collect(),
-            to,
-            next,
-            fee: 0,
-        };
+        let mut body = Body::public(keys.iter().map(Key::lock).collect(), to, next);
         body.fee = body.min_fee();
         let id = body.id();
         Tx {
             body,
             sigs: keys.into_iter().map(|k| k.sign(&id)).collect(),
+            proofs: vec![],
         }
     }
     /// Blocks in these tests skip RandomX; `real_proof_of_work` covers it.
@@ -496,7 +579,7 @@ mod tests {
         let last = l
             .tip
             .map_or(1_800_000_000, |t| l.blocks[&t].block.header.time);
-        let b = l.template(miner, last + dt);
+        let b = template(l, miner, last + dt);
         assert_eq!(l.load(b.clone()).unwrap(), Added::Tip);
         assert_eq!(
             l.state.total(),
@@ -639,17 +722,19 @@ mod tests {
         let mut l = funded();
         let tip = l.tip();
         let tx = pay(vec![key(77)], vec![], key(2).lock()); // spends nothing it has
-        let mut b = l.template([9; 32], 2_000_000_000);
+        let mut b = template(&l, [9; 32], 2_000_000_000);
         b.txs.push(tx);
         assert!(
             l.load(b.clone()).is_err(),
             "root must cover the transactions"
         );
         b.header.root = root(&b.txs);
+        assert!(l.load(b.clone()).unwrap_err().contains("signature"));
+        b.sign(signer()).unwrap();
         assert!(l.load(b.clone()).is_err());
         assert_eq!(l.tip(), tip);
         assert!(l.load(b).unwrap_err().contains("invalid"));
-        let mut b = l.template([9; 32], 2_000_000_000);
+        let mut b = template(&l, [9; 32], 2_000_000_000);
         b.header.target = [0xff; 32];
         assert!(l.load(b).is_err());
         mine(&mut l, [9; 32], 1);
@@ -670,7 +755,7 @@ mod tests {
     #[test]
     fn real_proof_of_work() {
         let (mut l, mut pow) = (Ledger::default(), Pow::default());
-        let mut b = l.template([9; 32], 1_800_000_000);
+        let mut b = template(&l, [9; 32], 1_800_000_000);
         while pow.digest(&b.header).unwrap() > b.header.target {
             b.header.nonce += 1;
         }
@@ -678,6 +763,7 @@ mod tests {
         while pow.digest(&bad.header).unwrap() <= bad.header.target {
             bad.header.nonce += 1;
         }
+        b.sign(signer()).unwrap();
         assert!(l
             .add(bad, &mut pow, 1_800_000_000)
             .unwrap_err()
@@ -687,5 +773,186 @@ mod tests {
             "from the future"
         );
         assert_eq!(l.add(b, &mut pow, 1_800_000_000).unwrap(), Added::Tip);
+    }
+    #[test]
+    fn blocks_name_and_sign_their_miner() {
+        let mut l = funded();
+        assert_eq!(l.state.miners()[&me()], MATURITY + 1);
+        let good = template(&l, [9; 32], 2_000_000_000);
+        let other = qoin_crypto::create(qoin_crypto::ML).unwrap();
+        let mut b = good.clone();
+        b.sign(&other).unwrap();
+        assert!(l.load(b).unwrap_err().contains("another miner"));
+        let mut b = good.clone();
+        b.header.miner = [8; 32]; // steal the reward
+        assert!(l.load(b).unwrap_err().contains("signature"));
+        let mut b = good.clone();
+        b.sig = vec![];
+        assert!(l.load(b).is_err());
+        // The bad copies above don't block the real one.
+        assert_eq!(l.load(good).unwrap(), Added::Tip);
+    }
+
+    fn view(l: &Ledger) -> pool::View {
+        let p = l.state.pool();
+        pool::View::new(p.notes.clone(), p.spent_list.clone(), &p.root()).unwrap()
+    }
+    fn note(seed: u8, units: u32) -> pool::Note {
+        pool::Note {
+            commitment: pool::commitment(&[seed; 32]),
+            units,
+        }
+    }
+    fn take(l: &Ledger, seed: u8, to: Vec<Out>, notes: Vec<pool::Note>, next: Hash) -> Tx {
+        let v = view(l);
+        let m = v.mine(&[([seed; 32], pool::commitment(&[seed; 32]))]);
+        let mut body = Body {
+            root: v.root(),
+            spend: m
+                .iter()
+                .map(|m| pool::Spent {
+                    nullifier: m.nullifier,
+                    units: m.units,
+                })
+                .collect(),
+            notes,
+            ..Body::public(vec![], to, next)
+        };
+        body.fee = body.min_fee();
+        let id = body.id();
+        Tx {
+            body,
+            sigs: vec![],
+            proofs: m.iter().map(|m| v.prove(m, &id).unwrap()).collect(),
+        }
+    }
+    fn hide(l: &mut Ledger, notes: Vec<pool::Note>) {
+        let mut body = Body::public(vec![key(1).lock()], vec![], key(2).lock());
+        body.notes = notes;
+        body.fee = body.min_fee();
+        let id = body.id();
+        l.submit(Tx {
+            body,
+            sigs: vec![key(1).sign(&id)],
+            proofs: vec![],
+        })
+        .unwrap();
+        mine(l, [9; 32], 300);
+    }
+    #[test]
+    fn private_coins_move_and_leave_once() {
+        let mut l = funded();
+        hide(&mut l, vec![note(20, 50), note(21, 50), note(22, 10)]);
+        assert_eq!(l.state.pool.atoms(), 11 * ATOMS);
+        // Private to private: 5 coins become 2 + 2 for someone else, the rest comes out.
+        let tx = take(&l, 20, vec![], vec![note(30, 20), note(31, 20)], [70; 32]);
+        let bytes = borsh::to_vec(&tx).unwrap();
+        for public in [pool::commitment(&[20; 32]), key(1).lock(), key(2).lock()] {
+            assert!(!bytes.windows(32).any(|w| w == public), "names its source");
+        }
+        l.submit(tx.clone()).unwrap();
+        // A second spend of the same note, first while waiting and then after it is mined.
+        let twice = take(&l, 20, vec![], vec![note(32, 20)], [71; 32]);
+        assert_eq!(twice.body.spend, tx.body.spend, "one note, one nullifier");
+        assert!(l.submit(twice.clone()).unwrap_err().contains("already has"));
+        mine(&mut l, [9; 32], 300);
+        assert!(l
+            .submit(twice.clone())
+            .unwrap_err()
+            .contains("already spent"));
+        let tip = l.tip();
+        let mut b = l.template([9; 32], me(), 2_000_000_000);
+        b.txs.push(twice);
+        b.header.root = root(&b.txs);
+        b.sign(signer()).unwrap();
+        assert!(l.load(b).unwrap_err().contains("already spent"));
+        assert_eq!(l.tip(), tip);
+        assert_eq!(l.state.pool.atoms(), 10 * ATOMS);
+        // The receiver takes it out to a public lock.
+        let out = Out {
+            lock: [72; 32],
+            atoms: ATOMS,
+        };
+        l.submit(take(&l, 30, vec![out], vec![], [73; 32])).unwrap();
+        mine(&mut l, [9; 32], 300);
+        assert_eq!(l.state.info(&[72; 32]).atoms, ATOMS);
+    }
+    #[test]
+    fn forged_private_spends_are_refused() {
+        let mut l = funded();
+        hide(&mut l, vec![note(20, 50), note(21, 50)]);
+        let out = |lock: u8, atoms| {
+            vec![Out {
+                lock: [lock; 32],
+                atoms,
+            }]
+        };
+        let good = take(&l, 20, out(5, ATOMS), vec![], [70; 32]);
+        good.well_formed().unwrap();
+        let mut forged: Vec<(&str, Tx)> = vec![];
+        let mut add = |why, f: &dyn Fn(&mut Tx)| {
+            let mut t = good.clone();
+            f(&mut t);
+            forged.push((why, t));
+        };
+        add("redirected payment", &|t| t.body.to[0].lock = [6; 32]);
+        add("redirected change", &|t| t.body.next = [6; 32]);
+        add("lower fee", &|t| t.body.fee -= 1);
+        add("bigger note", &|t| t.body.spend[0].units = 100);
+        add("made-up nullifier", &|t| {
+            t.body.spend[0].nullifier = [1; 32]
+        });
+        add("no proof", &|t| t.proofs.clear());
+        add("same note twice", &|t| {
+            t.body.spend.push(t.body.spend[0].clone());
+            t.proofs.push(t.proofs[0].clone());
+            t.body.fee = t.body.min_fee();
+        });
+        add("second spelling of the nullifier", &|t| {
+            let n = &mut t.body.spend[0].nullifier;
+            let x = u32::from_le_bytes(n[..4].try_into().unwrap());
+            n[..4].copy_from_slice(&x.wrapping_add(0x7f00_0001).to_le_bytes());
+        });
+        add("odd note value", &|t| t.body.notes = vec![note(40, 3)]);
+        for (why, t) in forged {
+            assert!(l.submit(t.clone()).is_err(), "{why}");
+            let mut b = l.template([9; 32], me(), 2_000_000_000);
+            b.txs = vec![t];
+            b.header.root = root(&b.txs);
+            b.sign(signer()).unwrap();
+            assert!(l.load(b).is_err(), "{why}, straight into a block");
+        }
+        // A valid proof can't take out more than its note holds, or use a foreign root.
+        let much = take(&l, 20, out(5, 5 * ATOMS), vec![], [70; 32]);
+        assert!(l.submit(much).unwrap_err().contains("not enough"));
+        let mut b = Ledger::default();
+        for x in l.after(&[], usize::MAX).into_iter().take(11) {
+            b.load(x).unwrap();
+        }
+        hide(&mut b, vec![note(20, 10), note(25, 200)]);
+        let foreign = take(&b, 25, out(5, 15 * ATOMS), vec![], [70; 32]);
+        assert_eq!(l.submit(foreign).unwrap_err(), pool::UNKNOWN_ROOT);
+        l.submit(good).unwrap();
+        mine(&mut l, [9; 32], 300);
+    }
+    #[test]
+    fn a_reorganization_undoes_the_pool_too() {
+        let mut a = funded();
+        let mut b = Ledger::default();
+        for x in a.after(&[], usize::MAX) {
+            b.load(x).unwrap();
+        }
+        let split = b.locator();
+        hide(&mut a, vec![note(20, 50)]);
+        assert_eq!(a.state.pool.atoms(), 5 * ATOMS);
+        mine(&mut b, [10; 32], 300);
+        mine(&mut b, [10; 32], 300);
+        for x in b.after(&split, usize::MAX) {
+            a.load(x).unwrap();
+        }
+        assert_eq!(a.tip(), b.tip());
+        assert_eq!(a.state.pool.atoms(), 0);
+        assert!(a.state.pool.notes.is_empty());
+        assert_eq!(a.state.total(), a.state.issued);
     }
 }

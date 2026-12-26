@@ -37,7 +37,7 @@ pub struct Offer {
 impl Offer {
     /// Stays the same while the pairing key rotates.
     pub fn worker(&self) -> Hash {
-        hash(&[b"FROZEN-OPUS/WORKER/1", &self.signer])
+        crate::identity(&self.signer)
     }
     fn digest(&self) -> Hash {
         let bare = Self {

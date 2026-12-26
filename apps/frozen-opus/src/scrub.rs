@@ -64,7 +64,7 @@ fn luhn(s: &str) -> bool {
         .enumerate()
         .map(|(i, &x)| if i % 2 == 0 { x } else { x * 2 % 10 + x / 5 })
         .sum();
-    (13..=19).contains(&d.len()) && sum % 10 == 0
+    (13..=19).contains(&d.len()) && sum.is_multiple_of(10)
 }
 /// Stand-ins use ranges reserved for examples, so they never point at a real person.
 fn stand_in(kind: Kind, original: &str) -> String {

@@ -2,9 +2,11 @@
 //!
 //! * `ots`: one-time LM-OTS keys. A key signs once and is destroyed.
 //! * `ledger`: balances held by one-time locks; spending rolls the rest to the next lock.
+//! * `pool`, `proof`: optional private payments, hidden by STARK proofs.
 //! * `seal`: the FroZen formats from FrosTether/frozen-ai (FZ1, FZPK1, FZKX1).
 //! * `opus`: real Opus packets that carry sealed bytes in their padding.
 //! * `link`: node-to-node links made of those packets, at a constant rate.
+//! * `sound`: every payment and block as a tune that holds its hash.
 //! * `scrub`: swaps identifying details for stand-ins before a prompt leaves the device.
 //! * `ai`: sealed AI jobs, relayed so that no single node sees both who and what.
 pub mod ai;
@@ -13,8 +15,11 @@ pub mod link;
 pub mod node;
 pub mod opus;
 pub mod ots;
+pub mod pool;
+pub mod proof;
 pub mod scrub;
 pub mod seal;
+pub mod sound;
 pub mod wallet;
 
 pub use qoin_primitives::{hash, Hash};
@@ -25,6 +30,10 @@ pub fn random<const N: usize>() -> [u8; N] {
     let mut b = [0; N];
     rand_core::OsRng.fill_bytes(&mut b);
     b
+}
+/// The public name of an ML-DSA-87 key. Miners and AI nodes always show theirs.
+pub fn identity(key: &[u8]) -> Hash {
+    hash(&[b"FROZEN-OPUS/IDENTITY/1", key])
 }
 /// Compare secrets without stopping at the first difference.
 pub fn same(a: &[u8], b: &[u8]) -> bool {

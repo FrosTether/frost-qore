@@ -4,7 +4,9 @@ use crate::{
     ai::{Offer, Worker},
     ledger::{Added, Block, Ledger, LockInfo, Pow, Tx},
     link::{ConnId, Endpoint, Event},
-    now, Hash, R,
+    now,
+    pool::{Note, View},
+    Hash, R,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{
@@ -25,6 +27,7 @@ const MAX_JOBS: usize = 1024;
 const JOB_TTL: Duration = Duration::from_secs(600);
 const MAX_WAITING: usize = 8;
 const MAX_ASK: usize = 200;
+const PAGE: usize = 8000;
 
 #[derive(BorshSerialize, BorshDeserialize)]
 pub enum Msg {
@@ -54,6 +57,21 @@ pub enum Msg {
         issued: u64,
         info: Vec<LockInfo>,
     },
+    /// One page of the private pool, from these places on. Wallets take all of
+    /// it, so a node can't tell which notes they hold.
+    AskPool {
+        notes: u32,
+        spent: u32,
+    },
+    Pool {
+        tip: Hash,
+        root: Hash,
+        notes: Vec<Note>,
+        spent: Vec<Hash>,
+    },
+    AskMiners,
+    /// Public identities and how many blocks each has mined, most first.
+    Miners(Vec<(Hash, u64)>),
     AskOffers,
     Offers(Vec<Offer>),
     Submit(Tx),
@@ -344,6 +362,25 @@ impl Node {
                     info: ls.iter().map(|l| s.info(l)).collect(),
                 });
             }
+            Msg::AskPool { notes, spent } => {
+                let p = c.ledger.state().pool();
+                fn page<T: Clone>(v: &[T], from: u32) -> Vec<T> {
+                    v.iter().skip(from as usize).take(PAGE).cloned().collect()
+                }
+                reply(Msg::Pool {
+                    tip: c.ledger.tip(),
+                    root: p.root(),
+                    notes: page(&p.notes, notes),
+                    spent: page(&p.spent_list, spent),
+                });
+            }
+            Msg::AskMiners => {
+                let mut v: Vec<_> = c.ledger.state().miners().iter().collect();
+                v.sort_by_key(|m| std::cmp::Reverse(*m.1));
+                reply(Msg::Miners(
+                    v.into_iter().take(MAX_ASK).map(|(m, n)| (*m, *n)).collect(),
+                ));
+            }
             Msg::AskOffers => reply(Msg::Offers(
                 c.offers.values().map(|o| o.0.clone()).take(50).collect(),
             )),
@@ -450,13 +487,15 @@ impl Node {
         }
         Ok(r)
     }
-    /// Mine to a lock until the node stops. Uses one thread and RandomX light mode.
-    pub fn mine(self: &Arc<Self>, miner: Hash) {
+    /// Mine to a lock until the node stops, signing each block with the node's
+    /// public identity. Uses one thread and RandomX light mode.
+    pub fn mine(self: &Arc<Self>, miner: Hash, signer: qoin_crypto::Secret) -> R<()> {
+        let by = crate::identity(&qoin_crypto::public(qoin_crypto::ML, &signer)?);
         let node = self.clone();
         std::thread::spawn(move || {
             let mut pow = Pow::default();
             while !node.stop.load(Ordering::Relaxed) {
-                let mut b = node.core.lock().unwrap().ledger.template(miner, now());
+                let mut b = node.core.lock().unwrap().ledger.template(miner, by, now());
                 b.header.nonce = crate::ai::job_id();
                 let since = Instant::now();
                 // Take a new template now and then, for new payments and a current clock.
@@ -464,6 +503,10 @@ impl Node {
                 {
                     match pow.digest(&b.header) {
                         Ok(h) if h <= b.header.target => {
+                            if let Err(e) = b.sign(&signer) {
+                                eprintln!("mining stopped: {e}");
+                                return;
+                            }
                             let mut c = node.core.lock().unwrap();
                             if matches!(node.take(&mut c, b.clone()), Ok(Added::Tip)) {
                                 node.endpoint.tune(&b.header.id());
@@ -483,6 +526,7 @@ impl Node {
                 }
             }
         });
+        Ok(())
     }
 }
 
@@ -563,10 +607,47 @@ impl Client {
         }
         Ok(all)
     }
+    /// The whole private pool, checked against its root.
+    pub fn pool(&self) -> R<View> {
+        'again: for _ in 0..5 {
+            let (mut notes, mut spent, mut at) = (vec![], vec![], None);
+            loop {
+                let ask = Msg::AskPool {
+                    notes: notes.len() as u32,
+                    spent: spent.len() as u32,
+                };
+                let (tip, root, n, s) = self.call(&ask, Duration::from_secs(60), |m| match m {
+                    Msg::Pool {
+                        tip,
+                        root,
+                        notes,
+                        spent,
+                    } => Some(Ok((tip, root, notes, spent))),
+                    _ => None,
+                })?;
+                if *at.get_or_insert(tip) != tip {
+                    continue 'again; // a new block came in between
+                }
+                let more = n.len() == PAGE || s.len() == PAGE;
+                notes.extend(n);
+                spent.extend(s);
+                if !more {
+                    return View::new(notes, spent, &root);
+                }
+            }
+        }
+        Err("the chain keeps moving, try again".into())
+    }
+    pub fn miners(&self) -> R<Vec<(Hash, u64)>> {
+        self.call(&Msg::AskMiners, Duration::from_secs(20), |m| match m {
+            Msg::Miners(v) => Some(Ok(v)),
+            _ => None,
+        })
+    }
     pub fn submit(&self, tx: &Tx) -> R<()> {
         self.call(
             &Msg::Submit(tx.clone()),
-            Duration::from_secs(20),
+            Duration::from_secs(60),
             |m| match m {
                 Msg::Submitted(r) => Some(r),
                 _ => None,

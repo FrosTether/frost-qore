@@ -5,7 +5,7 @@
 //! draft-ietf-mlcodec-opus-extension), so any Opus decoder plays the audio and
 //! skips the rest. The bytes are carried next to the sound, not inside it:
 //! re-encoding the audio throws them away.
-use crate::{hash, Hash, R};
+use crate::{sound, Hash, R};
 use opusic_sys as sys;
 
 pub const RATE: usize = 48_000;
@@ -118,37 +118,28 @@ pub fn extract(p: &[u8]) -> Option<usize> {
     (p.get(start..start + EXT.len())? == EXT).then_some(start + EXT.len())
 }
 
-/// The sound every link carries: a quiet tone chosen by the newest block.
+/// The sound every link carries: the newest block's own tune, on repeat.
 pub struct Hum {
     encoder: Encoder,
-    hz: [f64; 2],
-    phase: [f64; 2],
+    tune: Vec<i16>,
+    at: usize,
 }
 impl Hum {
     pub fn new() -> R<Self> {
         Ok(Self {
             encoder: Encoder::new()?,
-            hz: [528.0, 532.0],
-            phase: [0.0; 2],
+            tune: sound::play(&crate::ledger::network()),
+            at: 0,
         })
     }
     pub fn tune(&mut self, tip: &Hash) {
-        const TONES: [f64; 9] = [174., 285., 396., 417., 528., 639., 741., 852., 963.];
-        let h = hash(&[b"FROZEN-OPUS/HUM/1", tip]);
-        let base = TONES[h[0] as usize % 9];
-        self.hz = [base, base + [4.0, 7.83, 10.10, 11.11][h[1] as usize % 4]];
+        self.tune = sound::play(tip);
+        self.at = 0;
     }
     pub fn frame(&mut self) -> R<Vec<u8>> {
-        let mut pcm = [0i16; FRAME];
-        for s in &mut pcm {
-            let mut v = 0.0;
-            for (p, hz) in self.phase.iter_mut().zip(self.hz) {
-                *p = (*p + hz / RATE as f64).fract();
-                v += (*p * std::f64::consts::TAU).sin();
-            }
-            *s = (v * 4000.0) as i16;
-        }
-        self.encoder.encode(&pcm)
+        let pcm = self.tune[self.at..self.at + FRAME].try_into().unwrap();
+        self.at = (self.at + FRAME) % sound::LEN;
+        self.encoder.encode(pcm)
     }
 }
 
@@ -201,6 +192,19 @@ mod tests {
             loud = loud.max(a.iter().map(|v| v.unsigned_abs()).max().unwrap());
         }
         assert!(loud > 4000, "the hum should be audible, got {loud}");
+    }
+    #[test]
+    fn the_newest_block_can_be_heard_in_the_packets() {
+        let mut hum = Hum::new().unwrap();
+        let tip = crate::hash(&[b"a block"]);
+        hum.tune(&tip);
+        let mut d = Decoder::new();
+        let mut pcm = vec![];
+        for _ in 0..=sound::LEN / FRAME {
+            pcm.extend(d.decode(&embed(&hum.frame().unwrap(), &[7; ROOM]).unwrap()));
+        }
+        const DELAY: usize = 120; // the codec's own look-ahead
+        assert_eq!(sound::listen(&pcm[DELAY..]).unwrap(), tip);
     }
     #[test]
     fn malformed_packets_are_refused() {

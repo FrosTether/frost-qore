@@ -62,7 +62,9 @@ fn paid_private_prompt_across_nodes() {
         &[&relay],
     );
     let miner = node(None, &[&relay]);
-    miner.mine(coinbase);
+    miner
+        .mine(coinbase, qoin_crypto::create(qoin_crypto::ML).unwrap())
+        .unwrap();
     until("blocks reach the AI node", || {
         brain.status().0 > MATURITY + 1
     });
@@ -118,6 +120,33 @@ fn paid_private_prompt_across_nodes() {
         info(&c, &w).iter().any(|i| i.immature > 0)
     });
 
+    // The same through the private pool: nothing in the payment points at the asker.
+    let ready = |w: &Wallet| info(&c, w).iter().map(|i| i.atoms).sum::<u64>() > 6 * ATOMS;
+    until("coins to hide", || ready(&w));
+    let deposit = w.hide(&info(&c, &w), 5 * ATOMS).unwrap();
+    c.submit(&deposit).unwrap();
+    let mut view = c.pool().unwrap();
+    until("the deposit is mined", || {
+        view = c.pool().unwrap();
+        !w.hidden(&view).is_empty()
+    });
+    let price = Out {
+        lock: offer.pay_to,
+        atoms: offer.price,
+    };
+    let tx = w.pay_for_job_private(&view, price).unwrap();
+    assert!(tx.body.from.is_empty());
+    let job = ai::ask(&offer, "hello", Some(tx.clone())).unwrap();
+    assert_eq!(c.ask(offer.worker(), &job).unwrap(), "You said: hello");
+    until("the private payment is mined", || {
+        c.locks(&[pay_to]).unwrap().2[0].atoms == 2 * ATOMS
+    });
+    assert!(c.pool().unwrap().spent(&tx.body.spend[0].nullifier));
+    // One public identity mined it all.
+    let miners = c.miners().unwrap();
+    assert_eq!(miners.len(), 1);
+    assert!(miners[0].1 > MATURITY);
+
     for n in [relay, brain, miner, late] {
         n.stop();
     }
@@ -129,8 +158,10 @@ fn paid_private_prompt_across_nodes() {
 fn split_network_heals() {
     let a = node(None, &[]);
     let b = node(None, &[]);
-    a.mine([1; 32]);
-    b.mine([2; 32]);
+    for (n, lock) in [(&a, [1; 32]), (&b, [2; 32])] {
+        n.mine(lock, qoin_crypto::create(qoin_crypto::ML).unwrap())
+            .unwrap();
+    }
     until("both mine", || a.status().0 > 3 && b.status().0 > 3);
     assert_ne!(a.status().1, b.status().1);
     let bridge = node(None, &[&a, &b]);

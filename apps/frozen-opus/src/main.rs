@@ -1,11 +1,12 @@
 use frozen_opus::{
     ai::{self, Brain, Worker},
-    ledger::{Out, ATOMS},
+    ledger::{LockInfo, Out, Tx, ATOMS},
     link::Endpoint,
     node::{Client, Node},
+    pool::{self, View},
     scrub,
     seal::Identity,
-    unhex32,
+    sound, unhex32,
     wallet::Wallet,
     write_private, Hash, R,
 };
@@ -24,10 +25,20 @@ frozen-opus wallet address FILE              a fresh lock to be paid on
 frozen-opus wallet private FILE [WORD]...    details to hide from AI nodes (names, addresses, employer)
 frozen-opus wallet balance FILE --node ADDR
 frozen-opus wallet send FILE LOCK COINS --node ADDR
+frozen-opus wallet hide FILE COINS --node ADDR          move coins into the private pool
+frozen-opus wallet private-address FILE COINS           a one-time address to be paid COINS on, privately
+frozen-opus wallet send-private FILE ADDRESS --node ADDR      pay a private address from the pool
+frozen-opus wallet send-private FILE LOCK COINS --node ADDR   pay a public lock from the pool
 frozen-opus wallet heal FILE --node ADDR     move to new keys that old copies can't derive
 frozen-opus wallet release FILE --node ADDR  send AI payments that no job used
 frozen-opus offers --node ADDR               AI nodes that can be reached through this node
-frozen-opus ask FILE PROMPT --node ADDR [--worker ID] [--local-ai URL --local-model NAME] [--dry-run]
+frozen-opus ask FILE PROMPT --node ADDR [--worker ID] [--local-ai URL --local-model NAME] [--dry-run] [--private]
+frozen-opus miners --node ADDR               who mined the chain
+frozen-opus sound ID FILE.wav|FILE.svg       the sound or picture of a payment or block
+frozen-opus sound check FILE.wav [ID]        read the id back from a sound
+
+Payments are public unless you use the private pool. Miners and AI nodes are always public:
+they sign with the identity kept in DIR/identity.key.
 
 ADDR is IP:PORT#PIN, printed by `node` when it starts.
 The wallet passphrase comes from FROZEN_OPUS_PASS, or is asked for.";
@@ -122,6 +133,17 @@ fn node(mut a: Args) -> R<()> {
     let peers = a.all("--peer")?;
     let mine = a.opt("--mine")?.map(|l| unhex32(&l)).transpose()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let signer = || -> R<qoin_crypto::Secret> {
+        let key = keep(&dir.join("identity.key"), || {
+            Ok(qoin_crypto::create(qoin_crypto::ML)?.to_vec())
+        })?;
+        let public = qoin_crypto::public(qoin_crypto::ML, &key)?;
+        println!(
+            "Public identity: {}",
+            hex::encode(frozen_opus::identity(&public))
+        );
+        Ok(qoin_crypto::Secret::new(key))
+    };
     let worker = match a.opt("--ai")? {
         None => None,
         Some(url) => {
@@ -133,16 +155,7 @@ fn node(mut a: Args) -> R<()> {
             } else {
                 Brain::local(&url, &model)?
             };
-            let signer = keep(&dir.join("worker.key"), || {
-                Ok(qoin_crypto::create(qoin_crypto::ML)?.to_vec())
-            })?;
-            Some(Worker::new(
-                brain,
-                model,
-                price,
-                pay_to,
-                qoin_crypto::Secret::new(signer),
-            ))
+            Some(Worker::new(brain, model, price, pay_to, signer()?))
         }
     };
     a.end()?;
@@ -158,7 +171,7 @@ fn node(mut a: Args) -> R<()> {
     );
     let n = Node::start(ep, events, Some(&dir), worker, peers)?;
     if let Some(l) = mine {
-        n.mine(l);
+        n.mine(l, signer()?)?;
     }
     let mut last = None;
     loop {
@@ -167,7 +180,7 @@ fn node(mut a: Args) -> R<()> {
         if last != Some((blocks, tip, peers, offers)) {
             println!(
                 "blocks {blocks}  tip {}  peers {peers}  AI nodes {offers}",
-                &hex::encode(tip)[..12]
+                hex::encode(tip)
             );
             last = Some((blocks, tip, peers, offers));
         }
@@ -175,7 +188,8 @@ fn node(mut a: Args) -> R<()> {
 }
 
 /// Bring the wallet up to date: drop confirmed payments, resend the others.
-fn sync(w: &mut Wallet, c: &Client) -> R<Vec<frozen_opus::ledger::LockInfo>> {
+fn sync(w: &mut Wallet, c: &Client) -> R<(Vec<LockInfo>, Option<View>)> {
+    let view = if w.has_notes() { Some(c.pool()?) } else { None };
     let from: Vec<Hash> = w
         .sent()
         .iter()
@@ -188,16 +202,30 @@ fn sync(w: &mut Wallet, c: &Client) -> R<Vec<frozen_opus::ledger::LockInfo>> {
         .filter(|x| x.1.retired)
         .map(|x| *x.0)
         .collect();
-    w.settle(|l| done.contains(l))?;
-    for tx in w.sent() {
-        if let Err(e) = c.submit(tx) {
+    w.settle(|x| done.contains(x) || view.as_ref().is_some_and(|v| v.spent(x)))?;
+    for tx in w.sent().to_vec() {
+        if let Err(e) = c.submit(&tx) {
+            if e == pool::UNKNOWN_ROOT {
+                w.forget_private(&tx.id())?;
+                eprintln!("note: a competing block undid the pool a private payment was built on. Nothing was spent. Send it again.");
+                continue;
+            }
             eprintln!("note: a signed payment is still waiting: {e}");
         }
     }
     if !w.held().is_empty() {
         eprintln!("note: {} signed AI payment(s) weren't used yet. The next `ask` to that node reuses them, or `wallet release` sends them.", w.held().len());
     }
-    Ok(c.locks(&w.locks())?.2)
+    Ok((c.locks(&w.locks())?.2, view))
+}
+fn sent(c: &Client, tx: &Tx) -> R<()> {
+    c.submit(tx)?;
+    println!(
+        "Sent. Fee {}. Payment {}",
+        show(tx.body.fee),
+        hex::encode(tx.id())
+    );
+    Ok(())
 }
 
 fn wallet(mut a: Args) -> R<()> {
@@ -220,6 +248,7 @@ fn wallet(mut a: Args) -> R<()> {
             if backup.is_some() {
                 let c = client.expect("checked above");
                 w.rescan(|ls| Ok(c.locks(ls)?.2))?;
+                w.rescan_private(&c.pool()?)?;
                 println!(
                     "Restored {} live locks. Use only one copy of a wallet at a time.",
                     w.locks().len()
@@ -239,6 +268,12 @@ fn wallet(mut a: Args) -> R<()> {
                 hex::encode(Wallet::open(&file, &passphrase()?)?.address()?)
             );
         }
+        "private-address" => {
+            let atoms = coins(&a.next("amount")?)?;
+            a.end()?;
+            let notes = Wallet::open(&file, &passphrase()?)?.private_address(atoms)?;
+            println!("{}", pool::address(&notes));
+        }
         "private" => {
             let mut w = Wallet::open(&file, &passphrase()?)?;
             if !a.0.is_empty() {
@@ -246,34 +281,52 @@ fn wallet(mut a: Args) -> R<()> {
             }
             println!("Hidden from AI nodes: {}", w.private().join("; "));
         }
-        "balance" | "send" | "heal" | "release" => {
+        "balance" | "send" | "hide" | "send-private" | "heal" | "release" => {
             let c = a.need("--node")?;
-            let to = if what == "send" {
-                vec![Out {
-                    lock: unhex32(&a.next("lock")?)?,
-                    atoms: coins(&a.next("amount")?)?,
-                }]
-            } else {
-                vec![]
-            };
+            let (mut to, mut notes, mut atoms) = (vec![], vec![], 0);
+            match what.as_str() {
+                "hide" => atoms = coins(&a.next("amount")?)?,
+                "send" | "send-private" => {
+                    let target = a.next("lock or private address")?;
+                    if target.starts_with("fzp1") {
+                        if what == "send" {
+                            return Err("that is a private address: use send-private".into());
+                        }
+                        notes = pool::parse_address(&target)?;
+                    } else {
+                        to.push(Out {
+                            lock: unhex32(&target)?,
+                            atoms: coins(&a.next("amount")?)?,
+                        });
+                    }
+                }
+                _ => {}
+            }
             a.end()?;
             let mut w = Wallet::open(&file, &passphrase()?)?;
             if what == "release" {
                 w.release()?;
             }
             let c = Client::connect(&c)?;
-            let info = sync(&mut w, &c)?;
+            let (info, view) = sync(&mut w, &c)?;
             match what.as_str() {
                 "send" => {
                     let tx = w.pay(&info, to)?;
-                    c.submit(&tx)?;
-                    println!(
-                        "Sent. Fee {}. The key that signed is gone; the change is on a new lock.",
-                        show(tx.body.fee)
-                    );
+                    sent(&c, &tx)?;
+                    println!("The key that signed is gone; the change is on a new lock.");
+                }
+                "hide" => {
+                    let tx = w.hide(&info, atoms)?;
+                    sent(&c, &tx)?;
+                    println!("Everyone can see this deposit. Wait before you spend it: the more notes others add, the better yours is hidden.");
+                }
+                "send-private" => {
+                    let view = view.ok_or("this wallet has no private coins: use hide first")?;
+                    let tx = w.pay_private(&view, to, notes)?;
+                    sent(&c, &tx)?;
                 }
                 "heal" => {
-                    let (tx, code) = w.heal(&info)?;
+                    let (tx, code) = w.heal(&info, view.as_ref())?;
                     println!("New backup code, write it down: {}", *code);
                     if let Some(tx) = tx {
                         c.submit(&tx)?;
@@ -283,6 +336,10 @@ fn wallet(mut a: Args) -> R<()> {
                 _ => {
                     println!("Ready    {}", show(info.iter().map(|i| i.atoms).sum()));
                     println!("Maturing {}", show(info.iter().map(|i| i.immature).sum()));
+                    if let Some(v) = &view {
+                        let units = w.hidden(v).into_iter().map(|m| m.units);
+                        println!("Private  {}", show(pool::atoms(units)));
+                    }
                     println!("Payments waiting for a block: {}", w.sent().len());
                 }
             }
@@ -310,6 +367,7 @@ fn ask(mut a: Args) -> R<()> {
     let node = a.need("--node")?;
     let worker = a.opt("--worker")?.map(|w| unhex32(&w)).transpose()?;
     let dry = a.flag("--dry-run");
+    let private = a.flag("--private");
     let local = a.opt("--local-ai")?;
     let model = a.opt("--local-model")?.unwrap_or_else(|| "local".into());
     let file = PathBuf::from(a.next("wallet file")?);
@@ -343,19 +401,59 @@ fn ask(mut a: Args) -> R<()> {
     let payment = if offer.price == 0 {
         None
     } else {
-        let info = sync(&mut w, &c)?;
+        let (info, view) = sync(&mut w, &c)?;
         eprintln!("Paying {} to {}", show(offer.price), offer.model);
-        Some(w.pay_for_job(
-            &info,
-            Out {
-                lock: offer.pay_to,
-                atoms: offer.price,
-            },
-        )?)
+        let price = Out {
+            lock: offer.pay_to,
+            atoms: offer.price,
+        };
+        Some(if private {
+            let view = view.ok_or("this wallet has no private coins: use hide first")?;
+            w.pay_for_job_private(&view, price)?
+        } else {
+            w.pay_for_job(&info, price)?
+        })
     };
     let job = ai::ask(&offer, &s.text, payment)?;
     println!("{}", s.restore(&c.ask(offer.worker(), &job)?));
     Ok(())
+}
+
+fn miners(mut a: Args) -> R<()> {
+    let c = Client::connect(&a.need("--node")?)?;
+    a.end()?;
+    for (who, blocks) in c.miners()? {
+        println!("{}  {blocks} blocks", hex::encode(who));
+    }
+    Ok(())
+}
+
+fn sounds(mut a: Args) -> R<()> {
+    let id = a.next("id")?;
+    let file = PathBuf::from(a.next("file")?);
+    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+    if id == "check" {
+        let want = a.next("id").ok().map(|i| unhex32(&i)).transpose()?;
+        a.end()?;
+        let heard = sound::listen(&sound::unwav(&std::fs::read(&file).map_err(failed)?)?)?;
+        println!("{}", hex::encode(heard));
+        return match want {
+            Some(w) if w != heard => Err("that is the sound of something else".into()),
+            Some(_) => {
+                println!("It matches.");
+                Ok(())
+            }
+            None => Ok(()),
+        };
+    }
+    a.end()?;
+    let id = unhex32(&id)?;
+    let out = match file.extension().and_then(|e| e.to_str()) {
+        Some("wav") => sound::wav(&sound::play(&id)),
+        Some("svg") => sound::svg(&id).into_bytes(),
+        _ => return Err("the file must end in .wav or .svg".into()),
+    };
+    std::fs::write(&file, out).map_err(failed)
 }
 
 fn main() {
@@ -365,6 +463,8 @@ fn main() {
         Ok("wallet") => wallet(a),
         Ok("offers") => offers(a),
         Ok("ask") => ask(a),
+        Ok("miners") => miners(a),
+        Ok("sound") => sounds(a),
         _ => {
             println!("{HELP}");
             return;

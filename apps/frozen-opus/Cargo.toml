@@ -3,7 +3,7 @@ name = "frozen-opus"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
-rust-version = "1.85"
+rust-version = "1.88"
 description = "FrozenOpus rehearsal: one-time rotating keys, FroZen-sealed Opus links and private AI prompts (zero value)"
 
 [dependencies]
@@ -23,3 +23,18 @@ borsh = { version = "1", features = ["derive"] }
 regex = "1"
 serde_json = "1"
 opusic-sys = "=0.7.9"
+rand = "0.10"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+p3-air = "=0.8.0"
+p3-challenger = "=0.8.0"
+p3-commit = "=0.8.0"
+p3-dft = "=0.8.0"
+p3-field = "=0.8.0"
+p3-fri = "=0.8.0"
+p3-keccak = "=0.8.0"
+p3-koala-bear = "=0.8.0"
+p3-matrix = "=0.8.0"
+p3-merkle-tree = "=0.8.0"
+p3-poseidon2 = "=0.8.0"
+p3-symmetric = "=0.8.0"
+p3-uni-stark = "=0.8.0"
