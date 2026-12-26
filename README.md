@@ -1,6 +1,6 @@
 # FrostQore
 
-The FrostQoin chain: node, FrostWeaver miner, Qoin.me wallet and IceLynx observer. See [the suite map](docs/FROSTQORE-SUITE.md) for what runs today and what is still open.
+The FrostQoin chain: node, FrostWeaver miner, Qoin.me wallet and the Frost.it chain explorer (formerly IceLynx; its binary is still `icelynx`). See [the suite map](docs/FROSTQORE-SUITE.md) for what runs today and what is still open.
 
 **Try it on two computers:** `bash scripts/icelink.sh ADDRESS [OTHER_COMPUTER_IP]` runs a test node, the sine checker and a block maker. The FrostWeaver Android app connects to it, plays each block and mines while it plays. See the [fair launch rules](docs/FAIR-LAUNCH.md).
 

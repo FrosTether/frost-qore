@@ -21,6 +21,16 @@ pub(crate) fn shared_magic(magic: [u8; 4]) -> bool {
 pub fn phased(net: Hash) -> bool {
     net == qtst() || monetary_network(net)
 }
+/// Normal anchored payments must use one of the last 3 block hashes.
+pub const SPEND_WINDOW: usize = 3;
+/// SINEd payments may use any of the last 288 block hashes (24 hours at 300 s).
+pub const SINE_WINDOW: usize = 288;
+/// Wire marker that follows the suite id in a SINEd payment.
+pub const SINE_MARK: u8 = b'S';
+/// Networks that accept SINEd payments: the zero-value test chains only.
+pub fn sine_network(net: Hash) -> bool {
+    net == qtst() || net == rehearsal_id()
+}
 pub use qoin_pow::{qtst, work};
 use qoin_primitives::asert::{next_asert_target, U256};
 use qoin_primitives::{hash, header::*, monetary::*, Hash};
@@ -47,6 +57,25 @@ pub struct Payment {
     pub fee: u64,
     pub key: Vec<u8>,
     pub sig: Vec<u8>,
+    /// SINEd payment: signed under its own tag and allowed the long anchor window.
+    pub sine: bool,
+}
+
+/// Input marker for a lesson-pack record: a zero-value entry, signed by a named
+/// wallet, that stores the id of a signed FrostWAIV lesson pack. No coin can
+/// have this id, so a record never spends anything.
+pub fn lesson_input() -> Hash {
+    hash(&[b"QOIN/LESSON/1".as_slice()])
+}
+/// Lesson records are on for QDEV and QTST only. QOIN, OM and the rehearsal
+/// keep their rules unchanged until an owner turns them on there.
+pub fn lessons_enabled(net: Hash) -> bool {
+    !monetary_network(net)
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lesson {
+    pub signer: Hash,
+    pub height: u64,
 }
 
 pub fn name_code(name: &str) -> R<Hash> {
@@ -74,6 +103,26 @@ impl Payment {
             return Err("empty network or anchor");
         }
         Self::signed(net, sk, EMPTY, name_code(name)?, 0, 0, Some(anchor))
+    }
+    /// Records a FrostWAIV lesson pack id. The anchor must be one of the last
+    /// three blocks, like a name registration.
+    pub fn lesson(net: &Hash, anchor: Hash, sk: &Secret, pack: Hash) -> R<Self> {
+        if *net == EMPTY || anchor == EMPTY || pack == EMPTY {
+            return Err("empty network, anchor or lesson pack");
+        }
+        if !lessons_enabled(*net) {
+            return Err("lesson records are off on this network");
+        }
+        Self::signed(net, sk, lesson_input(), pack, 0, 0, Some(anchor))
+    }
+    pub fn lesson_record(&self) -> R<Option<Hash>> {
+        if self.input != lesson_input() {
+            return Ok(None);
+        }
+        if self.anchor.is_none() || self.recipient == EMPTY || self.amount != 0 || self.fee != 0 {
+            return Err("invalid lesson record");
+        }
+        Ok(Some(self.recipient))
     }
     pub fn registration(&self) -> R<Option<(String, Hash)>> {
         if self.input != EMPTY || self.anchor.is_none() {
@@ -128,6 +177,36 @@ impl Payment {
         }
         Self::signed(&mainnet_id(), sk, input, to, amount, fee, Some(anchor))
     }
+    /// A spend meant to travel by sound. It stays valid while its anchor is one
+    /// of the last SINE_WINDOW block hashes, so it can be mined hours later.
+    pub fn sine(
+        net: &Hash,
+        anchor: Hash,
+        sk: &Secret,
+        input: Hash,
+        to: Hash,
+        amount: u64,
+        fee: u64,
+    ) -> R<Self> {
+        if !sine_network(*net) {
+            return Err("network does not accept SINEd payments");
+        }
+        if anchor == EMPTY || input == EMPTY || to == EMPTY || amount == 0 {
+            return Err("invalid spend");
+        }
+        let mut p = Self {
+            anchor: Some(anchor),
+            input,
+            recipient: to,
+            amount,
+            fee,
+            key: public(ML, sk)?,
+            sig: vec![],
+            sine: true,
+        };
+        p.sig = sign(ML, sk, &p.message(net))?;
+        Ok(p)
+    }
     pub fn verify_spend_signature(&self, net: &Hash, owner: Hash) -> R<()> {
         if self.input == EMPTY
             || self.anchor.is_none()
@@ -156,13 +235,18 @@ impl Payment {
             fee,
             key: public(ML, sk)?,
             sig: vec![],
+            sine: false,
         };
         p.sig = sign(ML, sk, &p.message(net))?;
         Ok(p)
     }
     fn message(&self, net: &Hash) -> Hash {
         hash(&[
-            if self.anchor.is_some() && self.input == EMPTY {
+            if self.input == lesson_input() {
+                b"QOIN_LESSON_V1"
+            } else if self.sine {
+                b"QOIN_SINE_V1"
+            } else if self.anchor.is_some() && self.input == EMPTY {
                 b"QTST_NAME_V1"
             } else if self.anchor.is_some() {
                 b"QTST_TX_V1"
@@ -182,6 +266,7 @@ impl Payment {
     pub fn bytes(&self) -> Vec<u8> {
         [
             &ML.to_be_bytes()[..],
+            if self.sine { &[SINE_MARK][..] } else { &[][..] },
             self.anchor.as_ref().map_or(&[][..], |a| a.as_slice()),
             &self.input,
             &self.recipient,
@@ -193,10 +278,15 @@ impl Payment {
         .concat()
     }
     pub fn parse(mut b: &[u8]) -> R<Self> {
-        if !matches!(b.len(), 7301 | 7333) || take::<2>(&mut b)? != ML.to_be_bytes() {
+        if !matches!(b.len(), 7301 | 7333 | 7334) || take::<2>(&mut b)? != ML.to_be_bytes() {
             return Err("payment size or suite");
         }
-        Ok(Self {
+        let sine = b.len() == 7332;
+        if sine && take::<1>(&mut b)? != [SINE_MARK] {
+            return Err("payment size or suite");
+        }
+        let p = Self {
+            sine,
             anchor: if b.len() == 7331 {
                 Some(take(&mut b)?)
             } else {
@@ -208,7 +298,14 @@ impl Payment {
             fee: u64::from_le_bytes(take(&mut b)?),
             key: take::<2592>(&mut b)?.to_vec(),
             sig: b.to_vec(),
-        })
+        };
+        if p.sine && (p.anchor.is_none() || p.input == EMPTY) {
+            return Err("SINEd payment needs an anchor and an input");
+        }
+        if p.sine && p.input == lesson_input() {
+            return Err("lesson records cannot be SINEd");
+        }
+        Ok(p)
     }
     pub fn id(&self, net: &Hash) -> Hash {
         hash(&[b"QDEV_TXID", net, &self.bytes()])
@@ -378,7 +475,9 @@ pub struct State {
     pub timestamp: u64,
     pub chainwork: u64,
     pub names: BTreeMap<String, Hash>,
-    recent: [Hash; 3],
+    pub lessons: BTreeMap<Hash, Lesson>,
+    /// Newest first: recent[0] is the parent. Holds SINE_WINDOW hashes.
+    recent: Vec<Hash>,
     first_time: u64,
     window: rewards::Window,
     /// Wave seed of the parent block; verifiers prove they rebuilt its sine.
@@ -409,7 +508,12 @@ impl State {
             timestamp: if net == qtst() { 1797465600 } else { 0 },
             chainwork: 0,
             names: BTreeMap::new(),
-            recent: [net, EMPTY, EMPTY],
+            lessons: BTreeMap::new(),
+            recent: {
+                let mut r = vec![EMPTY; SINE_WINDOW];
+                r[0] = net;
+                r
+            },
             first_time: 0,
             window: rewards::Window::default(),
             parent_wave: EMPTY,
@@ -467,20 +571,44 @@ impl State {
         if self.net == rehearsal_id() { Ok(self.closed) } else { self.open_job().map(Some) }
     }
     fn window_ok(&self, t: &Payment) -> R<()> {
-        if t.input == EMPTY && t.anchor.is_some() {
+        let short = &self.recent[..SPEND_WINDOW];
+        if t.sine {
+            if !sine_network(self.net) {
+                return Err("network does not accept SINEd payments");
+            }
             return match t.anchor {
-                Some(a) if a != EMPTY && self.recent.contains(&a) => Ok(()),
+                Some(a) if a != EMPTY && t.input != EMPTY && self.recent.contains(&a) => Ok(()),
+                _ => Err("expired or wrong SINE anchor"),
+            };
+        }
+        if (t.input == EMPTY || t.input == lesson_input()) && t.anchor.is_some() {
+            return match t.anchor {
+                Some(a) if a != EMPTY && short.contains(&a) => Ok(()),
                 _ => Err("expired or wrong spend anchor"),
             };
         }
         match (phased(self.net), t.anchor) {
-            (true, Some(a)) if a != EMPTY && self.recent.contains(&a) => Ok(()),
+            (true, Some(a)) if a != EMPTY && short.contains(&a) => Ok(()),
             (false, None) => Ok(()),
             _ => Err("expired or wrong spend anchor"),
         }
     }
     fn available(&self, t: &Payment) -> R<Option<(String, Hash)>> {
         self.window_ok(t)?;
+        if let Some(pack) = t.lesson_record()? {
+            if !lessons_enabled(self.net) {
+                return Err("lesson records are off on this network");
+            }
+            check(ML, &t.key, &t.message(&self.net), &t.sig)?;
+            let signer = lock(ML, &t.key)?;
+            if !self.names.values().any(|owner| *owner == signer) {
+                return Err("register a name before recording lessons");
+            }
+            if self.lessons.contains_key(&pack) {
+                return Err("lesson pack already recorded");
+            }
+            return Ok(None);
+        }
         let reg = t.registration()?;
         if reg.is_some() {
             check(ML, &t.key, &t.message(&self.net), &t.sig)?;
@@ -588,7 +716,11 @@ impl State {
         }
         let mut next = self.clone();
         if let Some(t) = &b.tx {
-            if let Some((name, id)) = self.available(t)? {
+            if let Some(pack) = t.lesson_record()? {
+                self.available(t)?;
+                let signer = lock(ML, &t.key)?;
+                next.lessons.insert(pack, Lesson { signer, height: self.next });
+            } else if let Some((name, id)) = self.available(t)? {
                 check(ML, &t.key, &t.message(&self.net), &t.sig)?;
                 next.names.insert(name, id);
             } else {
@@ -791,6 +923,86 @@ mod qtst_tests {
             s = mine(&s);
         }
         assert_eq!(candidate(&s, p), Err("expired or wrong spend anchor"));
+    }
+    #[test]
+    fn sine_window() {
+        let sk = qoin_crypto::create(ML).unwrap();
+        let owner = lock(ML, &public(ML, &sk).unwrap()).unwrap();
+        let mut s = State::new(qtst());
+        let mine = |s: &State| {
+            s.transition(&s.template(owner, None, s.timestamp + 300).unwrap())
+                .unwrap()
+        };
+        let input = s
+            .template(owner, None, s.timestamp + 300)
+            .unwrap()
+            .coinbase(&s.net);
+        for _ in 0..60 {
+            s = mine(&s)
+        }
+        let candidate = |s: &State, p: Payment| {
+            let mut b = s.template(owner, None, s.timestamp + 300).unwrap();
+            b.payout += p.fee;
+            b.tx = Some(p);
+            b.h.tx_merkle_root = b.root(&s.net);
+            s.transition(&b)
+        };
+        let anchor = s.parent;
+        let sine = Payment::sine(&s.net, anchor, &sk, input, [3; 32], 123, 1).unwrap();
+        let normal = Payment::window(anchor, &sk, input, [3; 32], 123, 1).unwrap();
+        // Wire round trip keeps the SINE mark, and the two kinds never share an id.
+        let raw = sine.bytes();
+        assert_eq!(raw.len(), 7334);
+        let back = Payment::parse(&raw).unwrap();
+        assert!(back.sine);
+        assert_eq!(back.id(&s.net), sine.id(&s.net));
+        assert_ne!(sine.id(&s.net), normal.id(&s.net));
+        // A lesson record can never carry the SINE mark or its 24-hour window.
+        let mut lesson_sine = sine.clone();
+        lesson_sine.input = lesson_input();
+        assert_eq!(
+            Payment::parse(&lesson_sine.bytes()).err(),
+            Some("lesson records cannot be SINEd")
+        );
+        // Flipping the kind breaks the signature in both directions.
+        let mut as_normal = sine.clone();
+        as_normal.sine = false;
+        assert_eq!(candidate(&s, as_normal), Err("invalid signature"));
+        let mut as_sine = normal.clone();
+        as_sine.sine = true;
+        assert_eq!(candidate(&s, as_sine), Err("invalid signature"));
+        // Mainnet and the OM anchor refuse to sign or accept SINEs.
+        assert!(Payment::sine(&mainnet_id(), anchor, &sk, input, [3; 32], 1, 1).is_err());
+        assert!(Payment::sine(&om_id(), anchor, &sk, input, [3; 32], 1, 1).is_err());
+        assert!(Payment::sine(&rehearsal_id(), anchor, &sk, input, [3; 32], 1, 1).is_ok());
+        // After the 3-block spend window the normal payment is dead, the SINE is not.
+        for _ in 0..SPEND_WINDOW {
+            s = mine(&s);
+        }
+        assert_eq!(candidate(&s, normal), Err("expired or wrong spend anchor"));
+        assert!(candidate(&s, sine.clone()).is_ok());
+        // Still good on the last block of the SINE window, gone one block later.
+        while s.recent[SINE_WINDOW - 1] != anchor {
+            s = mine(&s);
+        }
+        assert!(candidate(&s, sine.clone()).is_ok());
+        s = mine(&s);
+        assert_eq!(
+            candidate(&s, sine.clone()),
+            Err("expired or wrong SINE anchor")
+        );
+        // A SINE with a fresh anchor spends the coin, and only once.
+        let again = Payment::sine(&s.net, s.parent, &sk, input, [3; 32], 123, 1).unwrap();
+        s = s
+            .transition(&{
+                let mut b = s.template(owner, None, s.timestamp + 300).unwrap();
+                b.payout += again.fee;
+                b.tx = Some(again.clone());
+                b.h.tx_merkle_root = b.root(&s.net);
+                b
+            })
+            .unwrap();
+        assert_eq!(candidate(&s, again), Err("missing or spent input"));
     }
     #[test]
     fn waveform_is_not_mint_authority() {
@@ -1191,4 +1403,59 @@ fn om_starts_empty_and_rejects_rehearsal() {
     assert_eq!(b.payout, 1_337_013_370);
     assert_eq!(Block::parse(&b.bytes()).unwrap().bytes(), b.bytes());
     assert!(state.verify(&b, &mut Worker::default()).is_err());
+}
+
+#[test]
+fn lesson_records_need_a_name_and_stay_off_monetary_networks() {
+    let sk = qoin_crypto::create(ML).unwrap();
+    let s = State::new(qtst());
+    let pack = [7u8; 32];
+    // A wallet with no name cannot record.
+    let early = Payment::lesson(&s.net, s.parent, &sk, pack).unwrap();
+    assert_eq!(
+        s.template([5; 32], Some(early), s.timestamp).unwrap_err(),
+        "register a name before recording lessons"
+    );
+    let reg = Payment::register(s.parent, &sk, "jake.qoin.me").unwrap();
+    let named = s
+        .transition(&s.template([5; 32], Some(reg), s.timestamp).unwrap())
+        .unwrap();
+    let t = Payment::lesson(&named.net, named.parent, &sk, pack).unwrap();
+    assert_eq!(Payment::parse(&t.bytes()).unwrap().bytes(), t.bytes());
+    // Tampering with the pack id or adding value breaks the record.
+    let mut moved = t.clone();
+    moved.recipient = [8; 32];
+    assert_eq!(
+        named.template([5; 32], Some(moved), named.timestamp + 300).unwrap_err(),
+        "invalid signature"
+    );
+    let mut paid = t.clone();
+    paid.amount = 1;
+    assert_eq!(
+        named.template([5; 32], Some(paid), named.timestamp + 300).unwrap_err(),
+        "invalid lesson record"
+    );
+    let b = named.template([5; 32], Some(t.clone()), named.timestamp + 300).unwrap();
+    let after = named.transition(&Block::parse(&b.bytes()).unwrap()).unwrap();
+    assert_eq!(
+        after.lessons[&pack],
+        Lesson { signer: lock(ML, &t.key).unwrap(), height: named.next }
+    );
+    assert_eq!(after.issued, named.issued + block_subsidy_atoms(named.next));
+    // The same pack cannot be recorded twice.
+    let again = Payment::lesson(&after.net, after.parent, &sk, pack).unwrap();
+    assert_eq!(
+        after.template([5; 32], Some(again), after.timestamp + 300).unwrap_err(),
+        "lesson pack already recorded"
+    );
+    // QOIN, OM and the rehearsal refuse lesson records.
+    for net in [mainnet_id(), om_id(), rehearsal_id()] {
+        assert!(Payment::lesson(&net, [1; 32], &sk, pack).is_err());
+        let mut forged = t.clone();
+        forged.anchor = Some(net);
+        assert_eq!(
+            State::new(net).available(&forged).unwrap_err(),
+            "lesson records are off on this network"
+        );
+    }
 }

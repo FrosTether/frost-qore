@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("wrong network".into());
         }
         if a.get(2).is_some_and(|s| s == "sync") {
-            return Err("IceLynx is read-only on QOIN".into());
+            return Err("Frost.it is read-only on QOIN".into());
         }
         let mut state = qoin_consensus::State::new(net);
         let mut verifier = qoin_consensus::Verifier::default();
@@ -147,7 +147,7 @@ fn shared(
         return Err("wrong network".into());
     }
     if a.get(2).is_some_and(|s| s == "sync") {
-        return Err("IceLynx only observes shared-reward networks".into());
+        return Err("Frost.it only observes shared-reward networks".into());
     }
     let pick = a.get(2).map(|n| n.parse::<u64>()).transpose()?;
     if pick.is_some_and(|h| h >= count) {
