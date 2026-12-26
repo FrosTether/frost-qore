@@ -1,5 +1,7 @@
 # Implementation boundaries
 
+> Historical reference: historical QDEV/QTST implementation, not current mainnet monetary authority. See the [canonical activation path](../README.md).
+
 ## Exact schedule
 
 The source table takes the integer floor after each multiplication by 758379/1000000. A table lookup by height is constant time. At nominal spacing, 596,364 blocks take 178,909,200 seconds, or 2,070 days and 17 hours. Actual epoch transitions are entirely height-based. Months, leap years and clock changes never modify rewards.

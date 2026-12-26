@@ -1,5 +1,7 @@
 # Making the genesis WAV
 
+> Historical reference: historical GENESIS-TEST procedure; never a mainnet charter. See the [canonical activation path](../README.md).
+
 Status: works on private, zero-value test chains (`GENESIS-TEST`). This code can't start a chain with value.
 
 The genesis is block 0. Its WAV is the five-minute tape every node rebuilds from that block, so the audio is public and holds no secret. Never derive a key from it.

@@ -1,5 +1,7 @@
 # Fair launch rules
 
+> Historical reference: OM-REHEARSAL-specific economics, not QOIN mainnet issuance. See the [canonical activation path](../README.md).
+
 Status: these run on OM-REHEARSAL, the zero-value test chain. Nothing here launches a coin with value.
 
 ## Rewards
