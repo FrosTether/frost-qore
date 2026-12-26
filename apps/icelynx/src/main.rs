@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let status = rpc(port, "status")?;
     let fields: Vec<_> = status.split_whitespace().collect();
     if fields.len() != 7
-        || !matches!(fields[0], "QDEV" | "QTST" | "QOIN-RC" | "OM-SHARED" | "OM-REHEARSAL")
+        || !matches!(fields[0], "QDEV" | "QTST" | "QOIN-RC" | "OM-SHARED" | "OM-REHEARSAL" | "GENESIS-TEST")
     {
         return Err("bad status".into());
     }
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if count > 512 {
         return Err("outside development limit".into());
     }
-    if matches!(fields[0], "OM-SHARED" | "OM-REHEARSAL") {
+    if matches!(fields[0], "OM-SHARED" | "OM-REHEARSAL" | "GENESIS-TEST") {
         return shared(port, &a, &fields, net, count);
     }
     if net == qoin_consensus::mainnet_id() || fields[0] == "QOIN-RC" {
@@ -140,6 +140,8 @@ fn shared(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let expect = if fields[0] == "OM-SHARED" {
         qoin_consensus::om_id()
+    } else if fields[0] == "GENESIS-TEST" {
+        qoin_consensus::load_charter()?.network
     } else {
         qoin_consensus::rehearsal_id()
     };
@@ -195,6 +197,7 @@ fn shared(
                     println!("reward owner={} amount={}", hex::encode(owner), display(*value));
                 }
                 println!("reveal={:016X}", b.reveal());
+                println!("wave_seed={}", hex::encode(b.wave_seed()));
             }
         }
         state = next;

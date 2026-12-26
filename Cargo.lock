@@ -2135,6 +2135,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qoin-genesis"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "hex",
+ "qoin-consensus",
+ "qoin-primitives",
+ "qoin-wallet",
+]
+
+[[package]]
 name = "qoin-node"
 version = "0.2.0-alpha.1"
 dependencies = [

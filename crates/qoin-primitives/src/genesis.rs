@@ -1,0 +1,160 @@
+//! Genesis charter for a private test chain (GENESIS-TEST).
+//!
+//! The charter is a small public text file. Its hash is the network id, which
+//! block 0 names as its parent, so the first block, its WAV and every later
+//! signature commit to every byte of it. A process loads at most one charter.
+//! Zero value only: a chain with value needs its own reviewed network.
+use crate::{hash, tape_b::SOLFEGGIO_HZ, Hash};
+use std::sync::OnceLock;
+
+pub const FIRST_LINE: &str = "QOIN TEST GENESIS CHARTER 1";
+/// The rules a charter chain runs. Change this label with any rule change.
+const RULES: &[u8] = b"fair-launch-v2/frostsync40/genesis-tone-1";
+pub const MAX_BYTES: usize = 2048;
+pub const MAX_INVITE_KEYS: usize = 9;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Charter {
+    pub network: Hash,
+    pub name: String,
+    /// Index into SOLFEGGIO_HZ that block 0's carrier must land on.
+    pub tone: u8,
+    /// Earliest timestamp of block 0, in Unix seconds.
+    pub not_before: u64,
+    /// Signatures an invite needs. Zero means no invite authority was named.
+    pub invite_threshold: u8,
+    /// Locks (addresses) of the ML-DSA-87 invite keys, ascending.
+    pub invite_keys: Vec<Hash>,
+}
+
+/// The carrier index (0..=8) the tape layout derives from a wave seed.
+pub fn carrier(seed: &Hash) -> u8 {
+    (u64::from_le_bytes(seed[..8].try_into().unwrap()) % 9) as u8
+}
+
+impl Charter {
+    /// One accepted spelling: fixed line order, LF endings, no spare bytes.
+    pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() > MAX_BYTES {
+            return Err("charter too long");
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| "charter is not text")?;
+        let mut lines = text.strip_suffix('\n').ok_or("charter must end with a newline")?.split('\n');
+        if lines.next() != Some(FIRST_LINE) {
+            return Err("not a test genesis charter");
+        }
+        let mut field = |key: &str| {
+            lines.next().and_then(|l| l.strip_prefix(key)).and_then(|l| l.strip_prefix('='))
+                .ok_or("charter lines missing or out of order")
+        };
+        let name = field("name")?.to_owned();
+        if !(1..=32).contains(&name.len()) || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err("charter name: 1-32 letters, digits or hyphens");
+        }
+        let tone = field("tone")?;
+        let tone = SOLFEGGIO_HZ.iter().position(|hz| hz.to_string() == tone)
+            .ok_or("charter tone must be one of the nine solfeggio tones in Hz")? as u8;
+        let not_before = number(field("not-before")?)?;
+        let invite_threshold = u8::try_from(number(field("invite-threshold")?)?).map_err(|_| "invite threshold")?;
+        let mut invite_keys = Vec::new();
+        for line in lines {
+            let key = line.strip_prefix("invite-key=").ok_or("unknown charter line")?;
+            let raw: Hash = hex::decode(key).ok().and_then(|k| k.try_into().ok()).ok_or("invite key: 64 hex characters")?;
+            if hex::encode(raw) != key || raw == [0; 32] {
+                return Err("invite key: 64 lowercase hex characters");
+            }
+            invite_keys.push(raw);
+        }
+        if invite_keys.len() > MAX_INVITE_KEYS || invite_keys.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("invite keys must be unique, sorted and at most nine");
+        }
+        if usize::from(invite_threshold) > invite_keys.len() || (invite_threshold == 0) != invite_keys.is_empty() {
+            return Err("invite threshold must be 1 to the number of invite keys, or 0 with none");
+        }
+        Ok(Self {
+            network: hash(&[b"QOIN/GENESIS-TEST/1", &(RULES.len() as u64).to_le_bytes(), RULES, bytes]),
+            name,
+            tone,
+            not_before,
+            invite_threshold,
+            invite_keys,
+        })
+    }
+    pub fn tone_hz(&self) -> u64 {
+        SOLFEGGIO_HZ[usize::from(self.tone)]
+    }
+}
+
+fn number(s: &str) -> Result<u64, &'static str> {
+    s.parse::<u64>().ok().filter(|n| n.to_string() == s).ok_or("charter number")
+}
+
+static ACTIVE: OnceLock<Charter> = OnceLock::new();
+
+/// Load the charter this process runs on. Loading a different one later fails.
+pub fn activate(bytes: &[u8]) -> Result<&'static Charter, &'static str> {
+    let charter = Charter::parse(bytes)?;
+    if ACTIVE.get_or_init(|| charter.clone()) != &charter {
+        return Err("another charter is already loaded");
+    }
+    active().ok_or("no charter loaded")
+}
+pub fn active() -> Option<&'static Charter> {
+    ACTIVE.get()
+}
+pub fn network() -> Option<Hash> {
+    active().map(|c| c.network)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn text(tone: &str, threshold: &str, keys: &[u8]) -> String {
+        let mut s = format!("{FIRST_LINE}\nname=unit\ntone={tone}\nnot-before=1700000000\ninvite-threshold={threshold}\n");
+        for k in keys {
+            s += &format!("invite-key={}\n", hex::encode([*k; 32]));
+        }
+        s
+    }
+    #[test]
+    fn one_spelling_and_every_byte_counts() {
+        let good = text("528", "2", &[1, 2, 3]);
+        let c = Charter::parse(good.as_bytes()).unwrap();
+        assert_eq!((c.tone, c.tone_hz(), c.invite_threshold, c.invite_keys.len()), (4, 528, 2, 3));
+        assert!(Charter::parse(text("963", "0", &[]).as_bytes()).is_ok());
+        let ids: std::collections::BTreeSet<_> = [
+            good.clone(),
+            text("417", "2", &[1, 2, 3]),
+            text("528", "1", &[1, 2, 3]),
+            text("528", "2", &[1, 2, 4]),
+            good.replace("unit", "unit2"),
+            good.replace("1700000000", "1700000001"),
+        ].iter().map(|t| Charter::parse(t.as_bytes()).unwrap().network).collect();
+        assert_eq!(ids.len(), 6);
+        for bad in [
+            text("440", "2", &[1, 2, 3]),
+            text("528", "4", &[1, 2, 3]),
+            text("528", "0", &[1]),
+            text("528", "1", &[]),
+            text("528", "02", &[1, 2, 3]),
+            text("528", "2", &[2, 1, 3]),
+            text("528", "2", &[1, 1, 3]),
+            text("528", "1", &[0]),
+            text("528", "1", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+            good.trim_end().to_owned(),
+            good.clone() + "\n",
+            good.replace('\n', "\r\n"),
+            good.replace("TEST ", ""),
+            good.replace("0303", "030A"),
+        ] {
+            assert!(Charter::parse(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn carrier_matches_the_tape_layout() {
+        for n in 0..=255u8 {
+            let seed = hash(&[&[n]]);
+            assert_eq!(crate::tape_b::derive_params(&seed).f_l_nhz, SOLFEGGIO_HZ[usize::from(carrier(&seed))] * 1_000_000_000);
+        }
+    }
+}

@@ -1,4 +1,5 @@
 //! QDEV and private QTST. One optional spend per block. All amounts are atoms.
+pub mod invite;
 pub mod rewards;
 mod shared;
 pub use shared::{check_tone, sine_digest, Queue, Share, Verify, NO_TONE, SOLFEGGIO};
@@ -13,17 +14,41 @@ fn monetary_network(net: Hash) -> bool {
 }
 /// Networks that use the shared 80/20, 12-track coinbase.
 pub fn shared_network(net: Hash) -> bool {
-    net == om_id() || net == rehearsal_id()
+    net == om_id() || fair_network(net)
+}
+/// Networks on the fair-launch rules: OM-REHEARSAL and a loaded charter chain.
+pub fn fair_network(net: Hash) -> bool {
+    net == rehearsal_id() || genesis_network(net)
+}
+/// The private test chain of the genesis charter this process loaded, if any.
+pub fn genesis_network(net: Hash) -> bool {
+    genesis::network() == Some(net)
+}
+/// Load the charter file named by QOIN_CHARTER.
+pub fn load_charter() -> Result<&'static genesis::Charter, String> {
+    use std::io::Read;
+    let path = std::env::var_os("QOIN_CHARTER").ok_or("set QOIN_CHARTER to the genesis charter file")?;
+    let mut raw = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(genesis::MAX_BYTES as u64 + 1).read_to_end(&mut raw))
+        .map_err(|e| format!("charter: {e}"))?;
+    Ok(genesis::activate(&raw)?)
 }
 pub(crate) fn shared_magic(magic: [u8; 4]) -> bool {
-    magic == OM_MAGIC || magic == REHEARSAL_MAGIC
+    magic == OM_MAGIC || fair_magic(magic)
+}
+pub(crate) fn fair_magic(magic: [u8; 4]) -> bool {
+    magic == REHEARSAL_MAGIC || magic == GENESIS_MAGIC
+}
+pub(crate) fn fair_net_magic(net: Hash) -> [u8; 4] {
+    if genesis_network(net) { GENESIS_MAGIC } else { REHEARSAL_MAGIC }
 }
 pub fn phased(net: Hash) -> bool {
     net == qtst() || monetary_network(net)
 }
 pub use qoin_pow::{qtst, work};
 use qoin_primitives::asert::{next_asert_target, U256};
-use qoin_primitives::{hash, header::*, monetary::*, Hash};
+use qoin_primitives::{genesis, hash, header::*, monetary::*, Hash};
 use std::collections::BTreeMap;
 pub type R<T> = Result<T, &'static str>;
 pub const EMPTY: Hash = [0; 32];
@@ -232,13 +257,13 @@ impl Block {
             &self.h.to_bytes()[..],
             &self.miner,
             &self.payout.to_le_bytes(),
-            if matches!(self.h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC) {
+            if matches!(self.h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC | GENESIS_MAGIC) {
                 &self.salt[..]
             } else {
                 &[]
             },
             &self.share_bytes(),
-            if self.h.magic == REHEARSAL_MAGIC { std::slice::from_ref(&self.tone) } else { &[] },
+            if fair_magic(self.h.magic) { std::slice::from_ref(&self.tone) } else { &[] },
             &self.verifier_bytes(),
             &self.tx.as_ref().map_or(vec![], Payment::bytes),
         ]
@@ -252,6 +277,8 @@ impl Block {
                 OM_MAGIC
             } else if raw[..4] == REHEARSAL_MAGIC {
                 REHEARSAL_MAGIC
+            } else if raw[..4] == GENESIS_MAGIC {
+                GENESIS_MAGIC
             } else if raw[..4] == MAINNET_MAGIC {
                 MAINNET_MAGIC
             } else if raw[..4] == TESTNET_MAGIC {
@@ -263,14 +290,14 @@ impl Block {
         .ok_or("bad header")?;
         let miner = take(&mut b)?;
         let payout = u64::from_le_bytes(take(&mut b)?);
-        let salt = if matches!(h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC) {
+        let salt = if matches!(h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC | GENESIS_MAGIC) {
             take(&mut b)?
         } else {
             EMPTY
         };
         let shares = if shared_magic(h.magic) { shared::parse(&mut b, h.magic)? } else { vec![] };
-        let tone = if h.magic == REHEARSAL_MAGIC { take::<1>(&mut b)?[0] } else { shared::NO_TONE };
-        let verifiers = if h.magic == REHEARSAL_MAGIC { shared::parse_verifiers(&mut b)? } else { vec![] };
+        let tone = if fair_magic(h.magic) { take::<1>(&mut b)?[0] } else { shared::NO_TONE };
+        let verifiers = if fair_magic(h.magic) { shared::parse_verifiers(&mut b)? } else { vec![] };
         let tx = if b.is_empty() {
             None
         } else {
@@ -298,7 +325,10 @@ impl Block {
         ])
     }
     pub fn wave_network(&self) -> Hash {
-        if self.h.magic == REHEARSAL_MAGIC {
+        if self.h.magic == GENESIS_MAGIC {
+            // Without its charter such a block belongs to no known network.
+            genesis::network().unwrap_or(EMPTY)
+        } else if self.h.magic == REHEARSAL_MAGIC {
             rehearsal_id()
         } else if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
             if self.h.magic == OM_MAGIC { om_id() } else { mainnet_id() }
@@ -307,7 +337,7 @@ impl Block {
         }
     }
     fn wave_domain(&self) -> &'static [u8] {
-        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC) {
+        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC | GENESIS_MAGIC) {
             b"QOIN_PART_A_V4"
         } else {
             b"QTST_PART_A_V4"
@@ -318,7 +348,7 @@ impl Block {
             return self.h.block_id();
         }
         hash(&[
-            if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC) {
+            if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC | GENESIS_MAGIC) {
                 b"QOIN_WAVE_V4"
             } else {
                 b"QTST_WAVE_V4"
@@ -330,6 +360,24 @@ impl Block {
             &self.h.compact_target_u64.to_le_bytes(),
             &self.base_root(&self.wave_network()),
         ])
+    }
+    /// Pick block 0's timestamp so its own wave seed lands on the charter's tone:
+    /// the latest matching second in the five minutes up to the one given. The
+    /// tape layout is unchanged; about one second in nine matches.
+    pub fn tune_genesis(&mut self) -> R<()> {
+        let charter = genesis::active().ok_or("no charter loaded")?;
+        if self.h.magic != GENESIS_MAGIC || self.h.height != 0 || self.salt != EMPTY {
+            return Err("expected the unsealed first block of a charter chain");
+        }
+        let last = self.h.timestamp;
+        for time in (last.saturating_sub(299).max(charter.not_before)..=last).rev() {
+            self.h.timestamp = time;
+            if genesis::carrier(&self.wave_seed()) == charter.tone {
+                return Ok(());
+            }
+        }
+        self.h.timestamp = last;
+        Err("no second in this range matches the tone yet; try again shortly")
     }
     pub fn seal(&mut self, salt: Hash, digest: Hash) {
         self.salt = salt;
@@ -352,7 +400,7 @@ impl Block {
         if shared_magic(self.h.magic) {
             cb = hash(&[b"QOIN/SHARED/1", &cb, &self.share_bytes()]);
         }
-        if self.h.magic == REHEARSAL_MAGIC {
+        if fair_magic(self.h.magic) {
             cb = hash(&[b"QOIN/VERIFIED/1", &cb, &self.verifier_bytes()]);
             cb = hash(&[b"QOIN/TONE/1", &cb, &[self.tone]]);
         }
@@ -419,8 +467,8 @@ impl State {
     fn magic(&self) -> [u8; 4] {
         if self.net == om_id() {
             OM_MAGIC
-        } else if self.net == rehearsal_id() {
-            REHEARSAL_MAGIC
+        } else if fair_network(self.net) {
+            fair_net_magic(self.net)
         } else if self.net == mainnet_id() {
             MAINNET_MAGIC
         } else if self.net == qtst() {
@@ -464,7 +512,7 @@ impl State {
     /// is the one the tip just closed, so work done during a block's whole
     /// five minutes is paid by the block after it.
     pub fn proof_job(&self) -> R<Option<ProofJob>> {
-        if self.net == rehearsal_id() { Ok(self.closed) } else { self.open_job().map(Some) }
+        if fair_network(self.net) { Ok(self.closed) } else { self.open_job().map(Some) }
     }
     fn window_ok(&self, t: &Payment) -> R<()> {
         if t.input == EMPTY && t.anchor.is_some() {
@@ -556,7 +604,7 @@ impl State {
         Ok(())
     }
     fn subsidy(&self) -> u64 {
-        if self.net == rehearsal_id() {
+        if fair_network(self.net) {
             return fair::subsidy_atoms(self.next, self.issued);
         }
         if monetary_network(self.net) {
@@ -585,6 +633,15 @@ impl State {
             || h.tx_merkle_root != b.root(&self.net)
         {
             return Err("header or Merkle mismatch");
+        }
+        if self.next == 0 && genesis_network(self.net) {
+            let charter = genesis::active().ok_or("no charter loaded")?;
+            if h.timestamp < charter.not_before {
+                return Err("genesis is earlier than its charter allows");
+            }
+            if genesis::carrier(&b.wave_seed()) != charter.tone {
+                return Err("genesis is not on its charter's tone");
+            }
         }
         let mut next = self.clone();
         if let Some(t) = &b.tx {
@@ -642,7 +699,7 @@ impl State {
                     .ok_or("height overflow")?,
             )?
         }
-        next.issued = if self.net == rehearsal_id() {
+        next.issued = if fair_network(self.net) {
             if self.next == 0 && b.tx.is_some() {
                 return Err("genesis transaction");
             }
@@ -666,7 +723,7 @@ impl State {
         {
             return Err("supply conservation");
         }
-        next.closed = (self.net == rehearsal_id()).then_some(self.open_job()?);
+        next.closed = fair_network(self.net).then_some(self.open_job()?);
         next.parent = h.block_id();
         next.parent_wave = b.wave_seed();
         next.chainwork = self
@@ -1191,4 +1248,116 @@ fn om_starts_empty_and_rejects_rehearsal() {
     assert_eq!(b.payout, 1_337_013_370);
     assert_eq!(Block::parse(&b.bytes()).unwrap().bytes(), b.bytes());
     assert!(state.verify(&b, &mut Worker::default()).is_err());
+}
+
+#[cfg(test)]
+mod genesis_tests {
+    use super::*;
+    use crate::invite::{admits, fork_id, Invite};
+    use qoin_primitives::tape_b::{derive_params, WaveHalf};
+
+    fn seal(b: &mut Block, worker: &mut Worker) {
+        b.seal([3; 32], WaveHalf::full(b.wave_seed(), false));
+        while !worker.valid(&b.h, &b.wave_network()).unwrap() {
+            b.h.nonce += 1;
+        }
+    }
+    // One test, because a process loads one charter.
+    #[test]
+    fn charter_genesis_and_invites() {
+        let keys: Vec<_> = (0..3).map(|_| qoin_crypto::create(ML).unwrap()).collect();
+        let id = |sk: &Secret| lock(ML, &public(ML, sk).unwrap()).unwrap();
+        let mut locks: Vec<_> = keys.iter().map(id).collect();
+        locks.sort_unstable();
+        let start = 1_798_761_600u64;
+        let mut text = format!("{}\nname=unit\ntone=528\nnot-before={start}\ninvite-threshold=2\n", genesis::FIRST_LINE);
+        for k in &locks {
+            text += &format!("invite-key={}\n", hex::encode(k));
+        }
+        let charter = genesis::activate(text.as_bytes()).unwrap();
+        assert!(genesis::activate(text.replace("528", "639").as_bytes()).is_err());
+        let net = charter.network;
+        assert!(fair_network(net) && phased(net) && net != rehearsal_id());
+
+        let mut worker = Worker::default();
+        let s0 = State::new(net);
+        let template = |time: u64| {
+            let mut b = s0.template([1; 32], None, time).unwrap();
+            b.set_tone(4).unwrap();
+            b
+        };
+        // Tuning moves only the timestamp, and the tape itself plays 528 Hz.
+        let mut b0 = template(start + 299);
+        let before = b0.clone();
+        b0.tune_genesis().unwrap();
+        assert!((start..=start + 299).contains(&b0.h.timestamp));
+        assert_eq!(derive_params(&b0.wave_seed()).f_l_nhz, 528_000_000_000);
+        let mut same = b0.clone();
+        same.h.timestamp = before.h.timestamp;
+        assert_eq!(same.bytes(), before.bytes());
+        // It never goes below the charter's start time.
+        assert!(template(start - 1).tune_genesis().is_err());
+        seal(&mut b0, &mut worker);
+        assert!(b0.tune_genesis().is_err());
+        let b0 = Block::parse(&b0.bytes()).unwrap();
+        assert_eq!((b0.h.magic, b0.h.prev_block_id), (GENESIS_MAGIC, net));
+        let s1 = s0.verify(&b0, &mut worker).unwrap();
+        assert_eq!(s1.issued, 3_133_703_149);
+        // Fully mined, but on another tone or too early: refused.
+        let mut off = template(start + 299);
+        while genesis::carrier(&off.wave_seed()) == charter.tone {
+            off.h.timestamp += 1;
+        }
+        seal(&mut off, &mut worker);
+        assert_eq!(s0.verify(&off, &mut worker).err(), Some("genesis is not on its charter's tone"));
+        let mut early = template(start - 1);
+        while genesis::carrier(&early.wave_seed()) != charter.tone {
+            early.h.timestamp -= 1;
+        }
+        seal(&mut early, &mut worker);
+        assert_eq!(s0.verify(&early, &mut worker).err(), Some("genesis is earlier than its charter allows"));
+        // No other network takes it, and later blocks may sound any tone.
+        for other in [rehearsal_id(), om_id(), mainnet_id()] {
+            assert!(State::new(other).verify(&b0, &mut worker).is_err());
+        }
+        let mut b1 = s1.template([1; 32], None, b0.h.timestamp + 300).unwrap();
+        b1.set_tone(4).unwrap();
+        while genesis::carrier(&b1.wave_seed()) == charter.tone {
+            b1.h.timestamp += 1;
+        }
+        seal(&mut b1, &mut worker);
+        s1.verify(&b1, &mut worker).unwrap();
+
+        // Invites: a tone alone opens nothing, two of the three named keys do.
+        let fork = fork_id(charter, 2, &b1.h.block_id());
+        assert_ne!(fork, net);
+        let mut invite = Invite::generate(&fork, [1; 32], 6, 100).unwrap();
+        assert_eq!(derive_params(&invite.seed(&fork)).f_l_nhz, 741_000_000_000);
+        assert_eq!(invite.verify(charter, &fork, 2), Err("not enough invite signatures"));
+        invite.add_signature(&fork, &keys[0]).unwrap();
+        assert!(invite.add_signature(&fork, &keys[0]).is_err());
+        assert_eq!(invite.verify(charter, &fork, 2), Err("not enough invite signatures"));
+        let mut fake = invite.clone();
+        fake.add_signature(&fork, &qoin_crypto::create(ML).unwrap()).unwrap();
+        assert_eq!(fake.verify(charter, &fork, 2), Err("signature from a key the genesis did not name"));
+        let mut twice = invite.clone();
+        twice.signatures.push(twice.signatures[0].clone());
+        assert!(twice.verify(charter, &fork, 2).is_err());
+        invite.add_signature(&fork, &keys[2]).unwrap();
+        let invite = Invite::parse(&invite.bytes()).unwrap();
+        invite.verify(charter, &fork, 99).unwrap();
+        assert!(invite.verify(charter, &fork, 100).is_err());
+        assert!(invite.verify(charter, &fork_id(charter, 3, &b1.h.block_id()), 2).is_err());
+        for change in [|i: &mut Invite| i.member = [2; 32], |i: &mut Invite| i.serial += 1, |i: &mut Invite| i.expires += 1] {
+            let mut moved = invite.clone();
+            change(&mut moved);
+            assert!(moved.verify(charter, &fork, 2).is_err());
+        }
+        assert!(Invite::generate(&fork, [1; 32], 9, 100).is_err());
+        let members = [invite.member].into();
+        assert!(admits(&members, &b1).is_ok());
+        let mut stranger = b1.clone();
+        stranger.miner = [9; 32];
+        assert_eq!(admits(&members, &stranger), Err("not invited"));
+    }
 }

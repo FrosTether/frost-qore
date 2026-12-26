@@ -120,6 +120,7 @@ impl Worker {
             || *network == qoin_primitives::mainnet_id()
             || *network == qoin_primitives::om::network()
             || *network == qoin_primitives::om::rehearsal_network()
+            || Some(*network) == qoin_primitives::genesis::network()
         {
             decode(h.compact_target_u64)
         } else {

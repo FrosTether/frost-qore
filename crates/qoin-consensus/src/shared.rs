@@ -18,7 +18,7 @@ pub const NO_TONE: u8 = 0xff;
 
 /// Rehearsal mints must carry a valid tone; other networks must carry none.
 pub fn check_tone(net: Hash, tone: u8) -> R<()> {
-    let ok = if net == rehearsal_id() { usize::from(tone) < SOLFEGGIO.len() } else { tone == NO_TONE };
+    let ok = if fair_network(net) { usize::from(tone) < SOLFEGGIO.len() } else { tone == NO_TONE };
     if ok { Ok(()) } else { Err("pick one of the nine solfeggio tones") }
 }
 
@@ -98,13 +98,13 @@ impl Share {
             return Err("not a shared-reward network");
         }
         check_tone(net, self.tone)?;
-        let root = if net == rehearsal_id() {
+        let root = if fair_network(net) {
             hash(&[b"QOIN/SHARE/2", &net, &self.owner, &[self.tone]])
         } else {
             hash(&[b"QOIN/SHARE/1", &net, &self.owner])
         };
         let challenge = TapeAHeader {
-            magic: if net == om_id() { OM_MAGIC } else { REHEARSAL_MAGIC },
+            magic: if net == om_id() { OM_MAGIC } else { fair_net_magic(net) },
             protocol_version: 2,
             active_suite_flags: ML,
             height,
@@ -145,14 +145,14 @@ impl Verify {
         if self.owner == EMPTY {
             return Err("empty verifier owner");
         }
-        if net != rehearsal_id() {
+        if !fair_network(net) {
             return Err("verifiers are only on OM-REHEARSAL");
         }
         if height == 0 || parent_sine == EMPTY {
             return Err("no parent sine to verify");
         }
         let challenge = TapeAHeader {
-            magic: REHEARSAL_MAGIC,
+            magic: fair_net_magic(net),
             protocol_version: 2,
             active_suite_flags: ML,
             height,
@@ -211,7 +211,7 @@ pub(super) fn parse(b: &mut &[u8], magic: [u8; 4]) -> R<Vec<Share>> {
         shares.push(Share {
             owner: take(b)?,
             nonce: u64::from_le_bytes(take(b)?),
-            tone: if magic == REHEARSAL_MAGIC { take::<1>(b)?[0] } else { NO_TONE },
+            tone: if fair_magic(magic) { take::<1>(b)?[0] } else { NO_TONE },
         });
     }
     canonical(&shares)?;
@@ -230,7 +230,7 @@ impl Block {
         for s in &self.shares {
             out.extend_from_slice(&s.owner);
             out.extend_from_slice(&s.nonce.to_le_bytes());
-            if self.h.magic == REHEARSAL_MAGIC {
+            if fair_magic(self.h.magic) {
                 out.push(s.tone);
             }
         }
@@ -240,7 +240,7 @@ impl Block {
         &self.verifiers
     }
     pub(super) fn verifier_bytes(&self) -> Vec<u8> {
-        if self.h.magic != REHEARSAL_MAGIC {
+        if !fair_magic(self.h.magic) {
             return vec![];
         }
         let mut out = vec![self.verifiers.len() as u8];
@@ -252,8 +252,8 @@ impl Block {
     }
     /// Sorted by owner then nonce; the same proof never counts twice.
     pub fn include_verifiers(&mut self, mut v: Vec<Verify>) -> R<()> {
-        if self.h.magic != REHEARSAL_MAGIC || self.salt != EMPTY {
-            return Err("expected unsealed OM-REHEARSAL template");
+        if !fair_magic(self.h.magic) || self.salt != EMPTY {
+            return Err("expected an unsealed fair-launch template");
         }
         v.sort_unstable();
         v.dedup();
@@ -264,10 +264,10 @@ impl Block {
     }
     /// Record the solfeggio the winner's wallet was made under (OM-REHEARSAL).
     pub fn set_tone(&mut self, tone: u8) -> R<()> {
-        if self.h.magic != REHEARSAL_MAGIC || self.salt != EMPTY {
-            return Err("expected unsealed OM-REHEARSAL template");
+        if !fair_magic(self.h.magic) || self.salt != EMPTY {
+            return Err("expected an unsealed fair-launch template");
         }
-        check_tone(rehearsal_id(), tone)?;
+        check_tone(self.wave_network(), tone)?;
         self.tone = tone;
         self.h.tx_merkle_root = self.base_root(&self.wave_network());
         Ok(())
@@ -306,7 +306,7 @@ impl State {
         if b.verifiers.is_empty() {
             return Ok(());
         }
-        if self.net != rehearsal_id() {
+        if !fair_network(self.net) {
             return Err("verifiers off this network");
         }
         canonical_verifiers(&b.verifiers)?;

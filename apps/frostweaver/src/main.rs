@@ -139,6 +139,9 @@ fn main() -> R<()> {
         return Err("frostweaver [HOST:]PORT LOCK COUNT [PAYMENT_FILE]|--share [HZ]|--weave [HZ]|--verify|--icelink   or   frostweaver [HOST:]PORT HEIGHT --listen   (QOIN_TONE=HZ names the winner's solfeggio on OM-REHEARSAL)".into());
     }
     let port = args[1].as_str();
+    if env::var_os("QOIN_CHARTER").is_some() {
+        qoin_consensus::load_charter()?;
+    }
     match args[3].as_str() {
         "--share" => return share(port, &args[2], args.get(4).map(String::as_str), false),
         "--weave" => return share(port, &args[2], args.get(4).map(String::as_str), true),

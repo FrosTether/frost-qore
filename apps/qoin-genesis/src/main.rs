@@ -1,0 +1,69 @@
+//! Write and check test genesis charters and invites. See docs/GENESIS.md.
+//! Everything written here is public. Keys stay in password-protected wallets.
+use qoin_consensus::invite::{fork_id, Invite};
+use qoin_consensus::{parse_hash, SOLFEGGIO};
+use qoin_primitives::genesis::{Charter, FIRST_LINE};
+use qoin_wallet::{password, save, unlock};
+use std::{env, fs, path::Path};
+type R<T> = Result<T, Box<dyn std::error::Error>>;
+
+const USAGE: &str = "qoin-genesis
+  charter OUT NAME HZ NOT_BEFORE THRESHOLD [INVITE_ADDRESS...]
+  show CHARTER
+  fork CHARTER HEIGHT LAST_OPEN_BLOCK
+  invite FORK MEMBER HZ EXPIRES_HEIGHT OUT
+  sign FORK INVITE WALLET OUT
+  check CHARTER FORK INVITE HEIGHT";
+
+fn show(raw: &[u8]) -> R<()> {
+    let c = Charter::parse(raw)?;
+    println!("network={}", hex::encode(c.network));
+    println!("name={} tone={}Hz not-before={} invite={}-of-{}", c.name, c.tone_hz(), c.not_before, c.invite_threshold, c.invite_keys.len());
+    Ok(())
+}
+fn main() -> R<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["charter", out, name, hz, not_before, threshold, keys @ ..] => {
+            let mut keys: Vec<_> = keys.iter().map(|k| parse_hash(k)).collect::<Result<_, _>>()?;
+            keys.sort_unstable();
+            let mut text = format!("{FIRST_LINE}\nname={name}\ntone={hz}\nnot-before={not_before}\ninvite-threshold={threshold}\n");
+            for key in keys {
+                text += &format!("invite-key={}\n", hex::encode(key));
+            }
+            Charter::parse(text.as_bytes())?;
+            save(Path::new(out), text.as_bytes())?;
+            show(text.as_bytes())
+        }
+        ["show", charter] => show(&fs::read(charter)?),
+        ["fork", charter, height, block] => {
+            let c = Charter::parse(&fs::read(charter)?)?;
+            println!("{}", hex::encode(fork_id(&c, height.parse()?, &parse_hash(block)?)));
+            Ok(())
+        }
+        ["invite", fork, member, hz, expires, out] => {
+            let tone = SOLFEGGIO.iter().position(|t| t.to_string() == *hz).ok_or("pick one of the nine solfeggio tones in Hz")? as u8;
+            let fork = parse_hash(fork)?;
+            let invite = Invite::generate(&fork, parse_hash(member)?, tone, expires.parse()?)?;
+            save(Path::new(out), &invite.bytes())?;
+            println!("unsigned invite, wave_seed={}", hex::encode(invite.seed(&fork)));
+            Ok(())
+        }
+        ["sign", fork, src, wallet, out] => {
+            let mut invite = Invite::parse(&fs::read(src)?)?;
+            invite.add_signature(&parse_hash(fork)?, &unlock(Path::new(wallet), password()?.as_bytes())?)?;
+            save(Path::new(out), &invite.bytes())?;
+            println!("signatures={}", invite.signatures.len());
+            Ok(())
+        }
+        ["check", charter, fork, src, height] => {
+            let (c, fork) = (Charter::parse(&fs::read(charter)?)?, parse_hash(fork)?);
+            let invite = Invite::parse(&fs::read(src)?)?;
+            invite.verify(&c, &fork, height.parse()?)?;
+            println!("invited {} tone={}Hz until height {}", hex::encode(invite.member), SOLFEGGIO[usize::from(invite.tone(&fork))], invite.expires);
+            Ok(())
+        }
+        _ => Err(USAGE.into()),
+    }
+}
