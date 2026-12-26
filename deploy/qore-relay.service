@@ -1,0 +1,21 @@
+[Unit]
+Description=Qore relay, sealed messages for Frozen Messenger
+After=network.target
+
+[Service]
+DynamicUser=yes
+User=qore-relay
+StateDirectory=qore-relay
+# Add other nodes as HOST:PORT at the end of the line.
+ExecStart=/opt/frost-qore/qore-relay /var/lib/qore-relay 0.0.0.0:47201
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
