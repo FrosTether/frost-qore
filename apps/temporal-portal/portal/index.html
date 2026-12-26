@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>king-says · Time Travelers Portal</title>
+<meta name="description" content="Sign the current UTC block to prove when you were here. Free to check, free to sign, paid keys for companies.">
+<style>
+:root{--bg:#0a0a0f;--panel:#18181b;--line:#3f3f46;--text:#e4e4e7;--muted:#a1a1aa;--dim:#71717a;--violet:#7c3aed;--green:#34d399;--emerald:#059669;--amber:#fbbf24}
+*{box-sizing:border-box}
+body{margin:0;color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:radial-gradient(circle,#1a1a2e 0,var(--bg) 70%);background-attachment:fixed;min-height:100vh}
+.wrap{max-width:1120px;margin:0 auto;padding:24px 22px 60px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:32px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px;font-weight:600;font-size:1.5rem;letter-spacing:-.01em}
+.logo{width:40px;height:40px;border-radius:16px;background:var(--violet);display:grid;place-items:center;color:#fff;font-size:1.7rem;line-height:1}
+.modes{display:flex;gap:8px}
+.mode{display:flex;align-items:center;gap:8px;padding:9px 16px;font:inherit;font-size:.9rem;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:16px;cursor:pointer}
+.mode.on{border-color:#10b981}
+h1{font-size:clamp(2.8rem,10vw,4rem);line-height:1;margin:0;text-align:center;letter-spacing:-.045em;font-weight:600}
+.sub{text-align:center;color:var(--muted);font-size:1.2rem;margin:10px 0 30px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:28px;padding:30px;max-width:900px;margin:0 auto 20px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:32px}
+.label{font-size:.75rem;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin:0 0 6px}
+.field{margin-bottom:20px}
+input{width:100%;background:#09090b;color:var(--text);border:1px solid var(--line);border-radius:16px;padding:13px 16px;font:inherit;font-size:1.05rem}
+.choices{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.choice,.dil{font:inherit;font-size:.9rem;color:var(--text);background:transparent;border:1px solid var(--line);border-radius:16px;padding:12px 6px;cursor:pointer}
+.dils{display:flex;gap:10px}.dil{flex:1;background:#09090b;padding:9px}
+.choice.on,.dil.on{border-color:var(--violet);background:#2a1d4d}
+.launch{display:block;width:100%;border:0;border-radius:28px;padding:17px;font-weight:600;font-size:1.15rem;letter-spacing:.02em;color:#fff;background:var(--violet);cursor:pointer;margin-top:6px}
+.launch:hover{background:#6d28d9}
+.status{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--green);font-size:.9rem;word-break:break-word}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+.visual{display:block;width:100%;border:0;border-radius:28px;padding:14px;font-weight:600;font-size:1rem;color:#fff;background:var(--emerald);cursor:pointer;margin-top:18px}
+.right{display:flex;flex-direction:column;justify-content:space-between}
+.clock{margin-top:18px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tile{border:1px solid var(--line);border-radius:16px;padding:12px;background:#09090b}
+.tile b{display:block;font-family:ui-monospace,Menlo,monospace;font-size:1.05rem;color:var(--text);word-break:break-all}
+.tile span{font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+canvas{width:100%;border-radius:18px;margin-top:14px;display:none;border:1px solid var(--line)}
+.welcome{border:1px dashed #6d28d9;border-radius:20px;padding:16px 18px;color:var(--muted);font-size:.95rem}
+.welcome b{color:var(--text)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.plan{border:1px solid var(--line);border-radius:20px;padding:18px}
+.plan h3{margin:0 0 4px;font-size:1.05rem}.price{font-size:1.5rem;font-weight:700;margin:6px 0}
+.plan ul{margin:8px 0 0;padding-left:18px;color:var(--muted);font-size:.92rem}
+.btn{display:block;text-align:center;text-decoration:none;border:0;border-radius:999px;padding:14px;font-weight:600;color:#fff;background:var(--violet);margin-top:12px;cursor:pointer;font:inherit;font-weight:600;width:100%}
+.btn.green{background:var(--emerald)}
+.btn[aria-disabled=true]{opacity:.55;cursor:not-allowed}
+.note{color:var(--muted);font-size:.92rem}
+a{color:#a78bfa}
+footer{max-width:900px;margin:26px auto 0;color:var(--dim);font-size:.85rem;text-align:center}
+#keybox{display:none}
+input[type=datetime-local]{color-scheme:dark;margin-top:10px}
+.calhead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.calhead b{font-size:1.1rem}
+.nav{font:inherit;color:var(--text);background:#09090b;border:1px solid var(--line);border-radius:12px;padding:6px 14px;cursor:pointer}
+.tabs{display:flex;gap:8px;margin-bottom:14px}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.dow{font-size:.7rem;color:var(--dim);text-align:center;text-transform:uppercase}
+.day{position:relative;font:inherit;color:var(--text);background:#09090b;border:1px solid var(--line);border-radius:12px;padding:10px 0;cursor:pointer}
+.day.today{border-color:#10b981}.day.sel{border-color:var(--violet);background:#2a1d4d}.day.blank{visibility:hidden}
+.day.has::after{content:"";position:absolute;left:50%;bottom:4px;width:6px;height:6px;margin-left:-3px;border-radius:50%;background:var(--green)}
+.entry{border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin-top:10px;background:#09090b}
+.entry .t{font-family:ui-monospace,Menlo,monospace;font-size:.8rem;color:var(--dim)}
+.entry .m{margin:4px 0;word-break:break-word}
+.entry button{font:inherit;font-size:.85rem;color:#fff;background:var(--violet);border:0;border-radius:999px;padding:6px 14px;cursor:pointer;margin-right:8px}
+.editing{border:1px solid var(--amber);border-radius:16px;padding:10px 14px;margin-top:10px;color:var(--amber);font-size:.9rem;display:none}
+.kst button[data-k=btn]{display:none}
+@media(max-width:760px){.cols,.grid2{grid-template-columns:1fr}.panel{padding:22px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><div class="logo">∞</div>king-says</div>
+    <div class="modes">
+      <button class="mode on" id="passenger" type="button">👤 Passenger</button>
+      <button class="mode" id="driver" type="button">🚗 Driver / Actor</button>
+    </div>
+  </header>
+
+  <h1>Time Machine</h1>
+  <p class="sub">Time Travelers Portal • UTC Anchor Active</p>
+
+  <section class="panel" id="keybox">
+    <div class="label">Your company API key</div>
+    <p class="note">Copy it now. It is shown only once.</p>
+    <div class="mono tile" id="keyval"></div>
+    <p class="note">Send it with each signing call as <span class="mono">Authorization: Bearer &lt;key&gt;</span>. Keep it out of public web pages.</p>
+  </section>
+
+  <section class="panel">
+    <div class="cols">
+      <div>
+        <div class="field">
+          <div class="label">Your intention</div>
+          <input type="text" id="intention" placeholder="Type what you want to shift..." maxlength="900">
+        </div>
+        <div class="field">
+          <div class="label">3 choices</div>
+          <div class="choices">
+            <button class="choice" type="button" data-v="Heal / Protect">1. Heal / Protect</button>
+            <button class="choice" type="button" data-v="Influence Past">2. Influence Past</button>
+            <button class="choice" type="button" data-v="Shape Present/Future">3. Shape Present/Future</button>
+          </div>
+        </div>
+        <div class="field">
+          <div class="label">Timeline dilation</div>
+          <div class="dils">
+            <button class="dil" type="button" data-v="Past">Past (1991+)</button>
+            <button class="dil on" type="button" data-v="Present">Present</button>
+          </div>
+          <input type="datetime-local" id="target" min="0001-01-01T00:00" max="9999-12-31T23:59" aria-label="Pick a date and time (UTC)">
+          <div class="note" style="font-size:.82rem;margin-top:4px">Pick a date and time (UTC) from the calendar. It's signed with your shift as the time you mean. Leave it empty for right now.</div>
+        </div>
+        <button class="launch" id="launch" type="button">LAUNCH SHIFT</button>
+        <div class="editing" id="editing"></div>
+        <div id="panel-anchor"></div>
+      </div>
+
+      <div class="right">
+        <div>
+          <div class="label">Status</div>
+          <div id="status" class="status">UTC Anchor • connecting</div>
+          <div class="clock">
+            <div class="tile"><span>UTC block</span><b id="blk">…</b></div>
+            <div class="tile"><span>Unix time</span><b id="unix">…</b></div>
+            <div class="tile"><span>UTC</span><b id="utc">…</b></div>
+            <div class="tile"><span>Until the 32-bit Unix limit</span><b id="y2038">…</b></div>
+          </div>
+          <div class="note mono" id="hash" style="margin-top:10px;font-size:.78rem"></div>
+        </div>
+        <div>
+          <button class="visual" id="visual" type="button">🖼 Generate Visual</button>
+          <canvas id="card" width="1080" height="1080"></canvas>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="calendar">
+    <div class="label">Time calendar</div>
+    <div class="tabs">
+      <button class="mode on" id="tab-all" type="button">Everyone</button>
+      <button class="mode" id="tab-mine" type="button">My entries</button>
+    </div>
+    <div class="calhead">
+      <button class="nav" id="prev" type="button" aria-label="Previous month">‹</button>
+      <b id="month"></b>
+      <button class="nav" id="next" type="button" aria-label="Next month">›</button>
+    </div>
+    <div class="cal" id="cal"></div>
+    <div id="daylist"></div>
+    <p class="note" id="calnote" style="margin:12px 0 0">Anyone can view time. Tap a day to see what was signed that day and what travelers aimed at it. Only proven travelers can edit: a key with a stamp rated "Submitted before this block existed".</p>
+  </section>
+
+  <section class="panel">
+    <div class="welcome">
+      <b>John Titor, welcome.</b> Any traveler can sign this clock. The name "John Titor" is held for whoever proves it: sign a stamp that quotes a block from your time, and once that block appears here and your stamp is rated "Submitted before this block existed", that key can claim the name. <span id="titor"></span>
+    </div>
+  </section>
+
+  <section class="panel" id="verify">
+    <div class="label">Verify a traveler's stamp</div>
+    <input id="sid" placeholder="Paste a stamp id (64 hex characters)" autocomplete="off" spellcheck="false">
+    <a class="btn green" id="vgo" href="/beacon/">Verify</a>
+    <p class="note" style="margin:10px 0 0">Anyone can check a stamp, free, with no account. Or run <span class="mono">node verify.mjs &lt;id&gt;</span> from the open source code to recompute every hash and signature yourself.</p>
+  </section>
+
+  <section class="panel" id="companies">
+    <div class="label">For companies</div>
+    <div class="grid2">
+      <div class="plan">
+        <h3>Travelers</h3>
+        <div class="price">Free</div>
+        <ul>
+          <li>Read every block and verify any stamp</li>
+          <li>Sign up to 30 stamps an hour</li>
+          <li>Mandela log and fOTR encryption</li>
+        </ul>
+      </div>
+      <div class="plan">
+        <h3>Companies</h3>
+        <div class="price" id="cprice">Coming soon</div>
+        <ul>
+          <li>An API key for commercial use</li>
+          <li>Sign up to 600 stamps a minute</li>
+          <li>For AI labs, apps and services that build on the clock</li>
+        </ul>
+        <a class="btn" id="buy" aria-disabled="true">Get an API key</a>
+      </div>
+    </div>
+    <p class="note" style="margin:14px 0 0">The code is open source (MIT). The paid key is for using this live clock commercially.</p>
+  </section>
+
+  <footer>
+    king-says is part of <a href="https://finux.tech">Finux</a>. The portal records signed proofs of when something was written. It does not make time travel possible.
+  </footer>
+</div>
+
+<script>
+const BEACON = location.origin + "/beacon";
+const $ = (id) => document.getElementById(id);
+const LIMIT_2038 = 2147483647;
+let latest = null, role = "Passenger", choice = "", dilation = "Present", lastStamp = null;
+
+// Modes, choices and dilation: picked values go into the signed message.
+const pick = (sel, el) => { document.querySelectorAll(sel).forEach((b) => b.classList.toggle("on", b === el)); };
+$("passenger").onclick = () => { role = "Passenger"; pick("header .mode", $("passenger")); };
+$("driver").onclick = () => { role = "Driver / Actor"; pick("header .mode", $("driver")); };
+document.querySelectorAll(".choice").forEach((b) => b.onclick = () => { choice = choice === b.dataset.v ? "" : b.dataset.v; pick(".choice", choice ? b : null); });
+document.querySelectorAll(".dil").forEach((b) => b.onclick = () => { dilation = b.dataset.v; pick(".dil", b); });
+
+// The calendar pick, read as UTC. Picking a date also sets the dilation label.
+function targetIso() {
+  const v = $("target").value;
+  return v ? v.slice(0, 16) + ":00Z" : "";
+}
+$("target").onchange = () => {
+  const t = targetIso();
+  if (!t) return;
+  const diff = Date.parse(t) - Date.now();
+  dilation = diff < -3600e3 ? "Past" : diff > 3600e3 ? "Future" : "Present";
+  pick(".dil", document.querySelector('.dil[data-v="' + dilation + '"]'));
+};
+document.querySelector('.dil[data-v="Past"]').addEventListener("click", () => {
+  if (!$("target").value) $("target").value = "1991-01-01T00:00";
+  $("target").focus();
+  if ($("target").showPicker) try { $("target").showPicker(); } catch (e) {}
+});
+document.querySelector('.dil[data-v="Present"]').addEventListener("click", () => { $("target").value = ""; });
+
+function message() {
+  const tags = [role, choice, dilation].filter(Boolean).join(" · ");
+  return "[" + tags + "] " + $("intention").value.trim();
+}
+
+function clock() {
+  const now = Date.now(), unix = Math.floor(now / 1000), left = LIMIT_2038 - unix;
+  $("unix").textContent = unix.toLocaleString("en-US");
+  $("utc").textContent = new Date(now).toISOString().slice(0, 19).replace("T", " ");
+  const d = Math.floor(left / 86400), h = Math.floor(left % 86400 / 3600), m = Math.floor(left % 3600 / 60);
+  $("y2038").textContent = d.toLocaleString("en-US") + "d " + h + "h " + m + "m";
+}
+clock(); setInterval(clock, 1000);
+
+async function tick() {
+  try {
+    const b = await fetch(BEACON + "/api/latest").then((r) => r.json());
+    if (b.height < 0) { $("blk").textContent = "Genesis"; return; }
+    latest = b;
+    $("blk").textContent = "#" + b.height;
+    $("hash").textContent = b.hash;
+    if (!lastStamp) $("status").textContent = "UTC Anchor • Ready · block #" + b.height + " sealed at Unix " + b.to_unix;
+  } catch (e) { $("status").textContent = "UTC Anchor • offline"; }
+}
+tick(); setInterval(tick, 10000);
+
+// LAUNCH SHIFT: sign the intention, with the picked choice and dilation, into the current UTC block.
+$("launch").onclick = async () => {
+  if (!window.TemporalBeacon) { $("status").textContent = "Signer still loading. Try again in a second."; return; }
+  if (!$("intention").value.trim()) { $("status").textContent = "Type what you want to shift first."; return; }
+  const seal = document.querySelector(".kst input[data-k=seal]");
+  const quote = document.querySelector(".kst input[data-k=quote]");
+  $("launch").disabled = true;
+  $("status").textContent = "Signing the current UTC block…";
+  try {
+    const r = await TemporalBeacon.stamp(message(), quote ? quote.value.trim() : "", { seal: seal ? seal.checked : false, target: targetIso() || undefined, revises: editing ? editing.id : undefined, alg: editing ? editing.alg : undefined });
+    lastStamp = r;
+    if (editing) { stopEdit(); mine = null; if (calMode === "mine") drawCal(); }
+    $("status").innerHTML = "";
+    $("status").append(document.createTextNode(((r.verdict && r.verdict.title) || "Stamped") + " · Unix " + Math.floor(Date.parse(r.arrival) / 1000) + " · "));
+    const a = document.createElement("a"); a.href = BEACON + "/v/" + r.id; a.textContent = "Verify"; $("status").append(a);
+    $("intention").value = "";
+  } catch (e) {
+    $("status").textContent = e.message;
+  } finally { $("launch").disabled = false; }
+};
+
+// Generate Visual: a shareable card of your last stamp, drawn from its hashes on this device.
+$("visual").onclick = () => {
+  const c = $("card"), g = c.getContext("2d");
+  const s = lastStamp, b = latest;
+  if (!b) { $("status").textContent = "Waiting for the first block."; return; }
+  const seed = (s ? s.id : b.hash);
+  g.fillStyle = "#0a0a0f"; g.fillRect(0, 0, 1080, 1080);
+  for (let i = 0; i < 32; i++) {
+    const v = parseInt(seed.slice(i * 2, i * 2 + 2), 16);
+    g.beginPath();
+    g.strokeStyle = `hsla(${260 + (v % 60)}, 80%, ${40 + (v % 30)}%, .55)`;
+    g.lineWidth = 2 + (v % 6);
+    g.arc(540, 470, 60 + i * 11, (v / 255) * Math.PI * 2, (v / 255) * Math.PI * 2 + 1 + (v % 4));
+    g.stroke();
+  }
+  g.fillStyle = "#e4e4e7"; g.textAlign = "center";
+  g.font = "600 84px system-ui, sans-serif"; g.fillText("Time Machine", 540, 880);
+  g.font = "36px ui-monospace, monospace"; g.fillStyle = "#34d399";
+  g.fillText(s ? "Stamp " + s.id.slice(0, 16) + "…" : "Block #" + b.height, 540, 945);
+  g.fillStyle = "#a1a1aa"; g.font = "30px ui-monospace, monospace";
+  g.fillText("Unix " + (s ? Math.floor(Date.parse(s.arrival) / 1000) : b.to_unix) + " · " + (s ? s.arrival : b.to).slice(0, 19).replace("T", " ") + " UTC", 540, 995);
+  g.fillText("king-says · temporal.finux.tech", 540, 1045);
+  c.style.display = "block";
+  if (!s) $("status").textContent = "Launch a shift first to put your own stamp on the card.";
+};
+
+// ---------- Time calendar: anyone can view; only proven travelers can edit ----------
+let calMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
+let calMode = "all", selDay = null, mine = null, editing = null;
+const pad = (n) => String(n).padStart(2, "0");
+const ymd = (d) => d.toISOString().slice(0, 10);
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+
+async function loadMine() {
+  if (mine) return mine;
+  if (!window.TemporalBeacon) throw new Error("Signer still loading. Try again in a second.");
+  mine = await TemporalBeacon.myEntries();
+  return mine;
+}
+const dayOf = (e) => (e.target || e.arrival).slice(0, 10);
+
+async function drawCal() {
+  const y = calMonth.getUTCFullYear(), mo = calMonth.getUTCMonth();
+  $("month").textContent = calMonth.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  const cal = $("cal"); cal.innerHTML = "";
+  ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].forEach((d) => cal.append(el("div", "dow", d)));
+  let marks = new Set();
+  if (calMode === "mine") { try { marks = new Set((await loadMine()).entries.map(dayOf)); } catch (e) { $("daylist").textContent = e.message; } }
+  const first = new Date(Date.UTC(y, mo, 1)).getUTCDay(), days = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+  for (let i = 0; i < first; i++) cal.append(el("div", "day blank"));
+  const today = new Date().toISOString().slice(0, 10);
+  for (let d = 1; d <= days; d++) {
+    const key = String(y).padStart(4, "0") + "-" + pad(mo + 1) + "-" + pad(d);
+    const b = el("button", "day", String(d));
+    b.type = "button";
+    if (key === today) b.classList.add("today");
+    if (key === selDay) b.classList.add("sel");
+    if (marks.has(key)) b.classList.add("has");
+    b.onclick = () => { selDay = key; drawCal(); showDay(key); };
+    cal.append(b);
+  }
+}
+
+function entryRow(e, canEdit) {
+  const box = el("div", "entry");
+  const when = "Signed " + e.arrival.slice(0, 16).replace("T", " ") + " UTC · Unix " + Math.floor(Date.parse(e.arrival) / 1000);
+  box.append(el("div", "t", when + (e.target ? " · aimed at " + e.target.slice(0, 16).replace("T", " ") + " UTC" : "")));
+  const text = e.text !== undefined ? e.text : e.msg;
+  box.append(el("div", "m", e.sealed ? (text ? text + " (sealed, opened on this device)" : "Sealed with fOTR") : (text || "(empty)")));
+  const meta = [];
+  if (e.signer_name) meta.push('traveler name "' + e.signer_name + '" (not proof of identity)');
+  if (e.topic) meta.push("Mandela log: " + e.topic);
+  if (e.revises) meta.push("an edit of an earlier entry");
+  if (e.edited) meta.push("edited since; the original stays on record");
+  if (meta.length) box.append(el("div", "t", meta.join(" · ")));
+  const row = el("div"); row.style.marginTop = "8px";
+  if (canEdit && !e.topic && !e.edited) {
+    const ed = el("button", "", "Edit"); ed.type = "button"; ed.onclick = () => startEdit(e); row.append(ed);
+  }
+  const v = el("a", "", "Verify"); v.href = BEACON + "/v/" + e.id; row.append(v);
+  box.append(row);
+  return box;
+}
+
+async function showDay(key) {
+  const list = $("daylist"); list.innerHTML = "";
+  list.append(el("div", "label", key + " (UTC)"));
+  try {
+    let entries, canEdit = false;
+    if (calMode === "mine") {
+      const m = await loadMine();
+      entries = m.entries.filter((e) => dayOf(e) === key);
+      canEdit = m.traveler;
+      if (!m.traveler) list.append(el("p", "note", "You can view your entries. Editing time is only for proven travelers: a key with a stamp rated \"Submitted before this block existed\"."));
+    } else {
+      entries = (await fetch(BEACON + "/api/day/" + key).then((r) => r.json())).entries || [];
+    }
+    if (!entries.length) list.append(el("p", "note", "Nothing signed or aimed at this day yet."));
+    entries.forEach((e) => list.append(entryRow(e, canEdit)));
+  } catch (e) { list.append(el("p", "note", e.message)); }
+}
+
+function startEdit(e) {
+  editing = e;
+  const txt = (e.text !== undefined ? e.text : e.msg) || "";
+  $("intention").value = txt.replace(/^\[[^\]]*\]\s*/, "");
+  $("target").value = e.target ? e.target.slice(0, 16) : "";
+  $("launch").textContent = "SAVE EDIT";
+  const box = $("editing"); box.innerHTML = ""; box.style.display = "block";
+  box.append(document.createTextNode("Editing your entry from " + e.arrival.slice(0, 16).replace("T", " ") + " UTC. Saving signs a new version linked to it; the original stays on record. "));
+  const c = el("a", "", "Cancel"); c.href = "#"; c.onclick = (ev) => { ev.preventDefault(); stopEdit(); }; box.append(c);
+  $("intention").focus();
+  scrollTo({ top: 0, behavior: "smooth" });
+}
+function stopEdit() { editing = null; $("launch").textContent = "LAUNCH SHIFT"; $("editing").style.display = "none"; }
+
+$("prev").onclick = () => { calMonth = new Date(Date.UTC(calMonth.getUTCFullYear(), calMonth.getUTCMonth() - 1, 1)); drawCal(); };
+$("next").onclick = () => { calMonth = new Date(Date.UTC(calMonth.getUTCFullYear(), calMonth.getUTCMonth() + 1, 1)); drawCal(); };
+$("tab-all").onclick = () => { calMode = "all"; pick("#calendar .mode", $("tab-all")); $("daylist").innerHTML = ""; drawCal(); if (selDay) showDay(selDay); };
+$("tab-mine").onclick = () => { calMode = "mine"; pick("#calendar .mode", $("tab-mine")); $("daylist").innerHTML = ""; drawCal(); if (selDay) showDay(selDay); };
+drawCal();
+
+$("sid").oninput = () => {
+  const id = $("sid").value.trim().toLowerCase();
+  $("vgo").href = /^[0-9a-f]{64}$/.test(id) ? BEACON + "/v/" + id : BEACON + "/";
+};
+
+fetch(BEACON + "/api/handle/john-titor").then((r) => r.json()).then((h) => {
+  $("titor").textContent = h.claimed === false ? "Not claimed yet." : h.name ? "Claimed by key " + h.pub.slice(0, 10) + "… on " + h.claimed_at.slice(0, 10) + ". A name is not proof of identity." : "";
+}).catch(() => {});
+
+fetch(BEACON + "/api/plans").then((r) => r.json()).then((p) => {
+  if (p.company && p.company.price) $("cprice").textContent = p.company.price;
+  if (p.company && p.company.checkout_url) { $("buy").href = p.company.checkout_url; $("buy").removeAttribute("aria-disabled"); }
+  else $("buy").textContent = "Company keys aren't on sale yet";
+}).catch(() => {});
+
+const sess = new URLSearchParams(location.search).get("session_id");
+if (sess) {
+  $("keybox").style.display = "block";
+  $("keyval").textContent = "Fetching your key…";
+  const claim = (n) => fetch(BEACON + "/api/keys/claim?session_id=" + encodeURIComponent(sess)).then(async (r) => {
+    const j = await r.json();
+    if (j.key) { $("keyval").textContent = j.key; history.replaceState(null, "", location.pathname); }
+    else if (r.status === 404 && n < 10) setTimeout(() => claim(n + 1), 3000);
+    else $("keyval").textContent = j.error || "Couldn't fetch the key.";
+  });
+  claim(0);
+}
+</script>
+<script src="/beacon/plugin.js" data-api="/beacon" data-auto="off"></script>
+<script>
+// The beacon panel (hash from your time, fOTR encryption, Mandela log) sits under Launch Shift.
+TemporalBeacon.config.api = BEACON;
+TemporalBeacon.init({ target: $("launch") });
+</script>
+</body>
+</html>

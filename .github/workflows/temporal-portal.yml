@@ -1,0 +1,20 @@
+name: temporal-portal
+on:
+  push:
+    paths: ["apps/temporal-portal/**", ".github/workflows/temporal-portal.yml"]
+  pull_request:
+    paths: ["apps/temporal-portal/**", ".github/workflows/temporal-portal.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/temporal-portal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
