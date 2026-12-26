@@ -1,0 +1,12 @@
+[package]
+name = "qoin-genesis"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+
+[dependencies]
+hex.workspace = true
+qoin-consensus = {path="../../crates/qoin-consensus"}
+qoin-primitives = {path="../../crates/qoin-primitives"}
+qoin-wallet = {path="../../crates/qoin-wallet"}
