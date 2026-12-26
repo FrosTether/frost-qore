@@ -30,6 +30,10 @@ Nodes that follow each other also copy each other's waiting shares and proofs (`
 
 `verify-job` returns `PARENT HEIGHT BITS SINE`; `verify PARENT OWNER NONCE` checks and queues a proof. `frostweaver HOST:PORT ADDRESS --icelink` keeps going; `--verify` does it once.
 
+## Notarizing something else
+
+`frostweaver PORT HASH --verify` works with any 32-byte hash as the address. The proof is a normal one, so the block that carries it commits to that hash: whatever it describes existed before that block. No key matches the hash, so the test coins it earns are burned. The [Frozen AI test token](https://github.com/FrosTether/frozen-ai/blob/main/docs/token.md) uses this to notarize its ledger; the chain itself has no rule for that token.
+
 ## Known limits
 
 - A cheat could copy the sine digest from another node instead of rebuilding it. The RandomX work still has to be done.
