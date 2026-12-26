@@ -32,7 +32,7 @@ Nodes that follow each other also copy each other's waiting shares and proofs (`
 
 ## Notarizing something else
 
-`frostweaver PORT HASH --verify` works with any 32-byte hash as the address. The proof is a normal one, so the block that carries it commits to that hash: whatever it describes existed before that block. No key matches the hash, so the test coins it earns are burned. The [Frozen AI test token](https://github.com/FrosTether/frozen-ai/blob/main/docs/token.md) uses this to notarize its ledger; the chain itself has no rule for that token.
+`frostweaver PORT HASH --icelink` works with any 32-byte hash as the address. The proofs are normal ones, so the block that carries one commits to that hash: whatever it describes existed before that block. No key matches the hash, so the test coins they earn are burned. A block keeps the 32 best proofs, so leave it running until one gets in. The [Frozen AI test token](https://github.com/FrosTether/frozen-ai/blob/main/docs/token.md) uses this to notarize its ledger; the chain itself has no rule for that token.
 
 ## Known limits
 
