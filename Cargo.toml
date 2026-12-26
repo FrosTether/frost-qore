@@ -16,6 +16,7 @@ members = [
     "apps/fotrgate",
     "apps/qoin-admin",
     "apps/frozen-opus",
+    "apps/qoin-genesis",
 ]
 
 [workspace.package]

@@ -4,6 +4,8 @@ The FrostQoin chain: node, FrostWeaver miner, Qoin.me wallet and the Frost.it ch
 
 **Try it on two computers:** `bash scripts/icelink.sh ADDRESS [OTHER_COMPUTER_IP]` runs a test node, the sine checker and a block maker. The FrostWeaver Android app connects to it, plays each block and mines while it plays. See the [fair launch rules](docs/FAIR-LAUNCH.md).
 
+**Rehearse the first block:** [docs/GENESIS.md](docs/GENESIS.md) makes a throwaway genesis WAV on a chosen solfeggio tone, on a private test chain.
+
 Private rehearsal of the shared-reward rules: `qoin-node DATA_DIR PORT OM-REHEARSAL`, then `frostweaver PORT LOCK --share HZ` (HZ: the solfeggio the payout wallet was made under) and `icelynx PORT`. Zero value, loopback only.
 
 **FrozenOpus (separate zero-value experiment):** one-time rotating keys, nodes linked by Opus packets, and private AI prompts. See [docs/FROZEN-OPUS.md](docs/FROZEN-OPUS.md). It has its own network and shares no coins with QOIN.
