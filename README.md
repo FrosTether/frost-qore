@@ -6,6 +6,8 @@ The FrostQoin chain: node, FrostWeaver miner, Qoin.me wallet and the Frost.it ch
 
 **Rehearse the first block:** [docs/GENESIS.md](docs/GENESIS.md) makes a throwaway genesis WAV on a chosen solfeggio tone, on a private test chain.
 
+**Carry chat messages:** [docs/RELAY.md](docs/RELAY.md) describes the Qore relay, which passes sealed Frozen Messenger messages from node to node.
+
 Private rehearsal of the shared-reward rules: `qoin-node DATA_DIR PORT OM-REHEARSAL`, then `frostweaver PORT LOCK --share HZ` (HZ: the solfeggio the payout wallet was made under) and `icelynx PORT`. Zero value, loopback only.
 
 ## Frostnote Protocol

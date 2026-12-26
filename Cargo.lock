@@ -2227,6 +2227,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "qore-relay"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "sha3",
+]
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
