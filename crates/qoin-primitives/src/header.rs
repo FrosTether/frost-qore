@@ -60,7 +60,7 @@ impl TapeAHeader {
         }
         let active_suite_flags = u16::from_le_bytes(b[6..8].try_into().ok()?);
         let compact_target_u64 = u64::from_le_bytes(b[88..96].try_into().ok()?);
-        if !matches!(active_suite_flags, 0x101..=0x103) || compact_target_u64 == 0 {
+        if !matches!(active_suite_flags, 0x101..=0x104) || compact_target_u64 == 0 {
             return None;
         }
         Some(Self {

@@ -2,13 +2,15 @@
 
 The FrostQoin chain: node, FrostWeaver miner, Qoin.me wallet and the Frost.it chain explorer (formerly IceLynx; its binary is still `icelynx`). See [the suite map](docs/FROSTQORE-SUITE.md) for what runs today and what is still open.
 
-Private rehearsal of the shared-reward rules: `qoin-node DATA_DIR PORT OM-REHEARSAL`, then `frostweaver PORT LOCK --share` and `icelynx PORT`. Zero value, loopback only.
+**Try it on two computers:** `bash scripts/icelink.sh ADDRESS [OTHER_COMPUTER_IP]` runs a test node, the sine checker and a block maker. The FrostWeaver Android app connects to it, plays each block and mines while it plays. See the [fair launch rules](docs/FAIR-LAUNCH.md).
+
+Private rehearsal of the shared-reward rules: `qoin-node DATA_DIR PORT OM-REHEARSAL`, then `frostweaver PORT LOCK --share HZ` (HZ: the solfeggio the payout wallet was made under) and `icelynx PORT`. Zero value, loopback only.
 
 ## Frostnote Protocol
 
 ## QOIN candidate setup
 
-Running Frost-Qore or IceLynx, relaying blocks and hosting Soundforms help propagate and independently verify QOIN. Operators receive no payout, balance, privileges or future reward claim. A miner can earn only the normal reward for an accepted block.
+Running Frost-Qore or IceLynx, relaying blocks and hosting Soundforms help propagate and independently verify QOIN. On the QOIN-RC profile, operators receive no payout, balance, privileges or future reward claim. (On the OM-REHEARSAL test chain, operators who check each block's sine share 20% of the reward: [icelinkers](docs/VERIFIERS.md).) A miner can earn only the normal reward for an accepted block.
 
 The QOIN-RC profile is for verification only. Its disposable proof fixture has no monetary value. Production activation is disabled. Cloudzy is the intended first host. The supplied systemd unit runs under a dynamic non-root account and has no automatic install target. RPC is loopback only. Do not expose it or enable this candidate as a public service.
 

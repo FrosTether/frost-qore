@@ -1,7 +1,7 @@
 name: QOIN Linux build and tests
 on:
   push:
-    branches: [main]
+    branches: [main, "frostweaver/**"]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -52,7 +52,7 @@ jobs:
           if-no-files-found: error
   wallet-core:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Compile and test Frost-qore for Android and host
@@ -77,8 +77,8 @@ jobs:
           if-no-files-found: error
       - name: Host Java to Rust recovery tests
         run: CORE_DIR="$PWD/dist/mobile" bash android/tests/host.sh
-      - name: Qoin.me creation and QNA recovery on Android
-        timeout-minutes: 12
+      - name: Qoin.me and FrostWeaver on an Android emulator
+        timeout-minutes: 20
         run: |
           export CORE_DIR="$PWD/dist/mobile"
           ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
@@ -91,6 +91,12 @@ jobs:
           mkdir -p dist/mobile/x86_64
           cp target/x86_64-linux-android/release/libqoin_wallet.so dist/mobile/x86_64/
           bash android/tests/emulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frostweaver-screens
+          path: dist/screens/
+          if-no-files-found: ignore
   android-apks:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -98,7 +104,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Build Qoin.me and QoinWeaver APKs (arm64)
+      - name: Build Qoin.me and FrostWeaver APKs (arm64)
         run: |
           rustup toolchain install 1.88.0 --profile minimal --target aarch64-linux-android
           rustup override set 1.88.0
@@ -115,7 +121,7 @@ jobs:
             cargo rustc --locked --release -p qoin-wallet --lib --features mobile --target aarch64-linux-android --crate-type cdylib
           mkdir -p dist/mobile/arm64-v8a
           cp target/aarch64-linux-android/release/libqoin_wallet.so dist/mobile/arm64-v8a/
-          # Share miner for QoinWeaver (RandomX cross-compiled with the NDK).
+          # Share miner for FrostWeaver (RandomX cross-compiled with the NDK).
           RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
             cargo build --locked --release -p frostweaver --bin frostweaver --target aarch64-linux-android
           file target/aarch64-linux-android/release/frostweaver
@@ -129,7 +135,7 @@ jobs:
           CORE_DIR="$PWD/dist/mobile" NDK="$bin" ABI=arm64-v8a bash android/build.sh
           WEAVER_BIN="$PWD/target/aarch64-linux-android/release/frostweaver" bash android/weaver/build.sh
           mkdir -p dist/apk
-          cp android/out/QoinMe.apk android/weaver/out/QoinWeaver.apk dist/apk/
+          cp android/out/QoinMe.apk android/weaver/out/FrostWeaver.apk dist/apk/
           (cd dist/apk && sha256sum *.apk > SHA256SUMS && cat SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
@@ -137,12 +143,13 @@ jobs:
           path: dist/apk/
           if-no-files-found: error
       - name: Publish to the android-preview release for direct download
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        # Only main replaces the public download. Other branches keep their APKs as build artifacts.
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           gh release view android-preview >/dev/null 2>&1 || \
             gh release create android-preview --prerelease --target "$SHA" --title "FrostQoin Android preview" \
-              --notes "Latest Qoin.me and QoinWeaver builds for arm64 phones. Replaced on every build."
-          gh release upload android-preview dist/apk/QoinMe.apk dist/apk/QoinWeaver.apk dist/apk/SHA256SUMS --clobber
+              --notes "Latest Qoin.me and FrostWeaver builds for arm64 phones. Replaced on every build."
+          gh release upload android-preview dist/apk/QoinMe.apk dist/apk/FrostWeaver.apk dist/apk/SHA256SUMS --clobber

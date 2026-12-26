@@ -7,11 +7,13 @@ members = [
     "crates/qoin-consensus",
     "crates/qoin-tape-b",
     "crates/qoin-p2p",
+    "crates/qoin-fotr",
     "crates/qoin-wallet",
     "crates/qoin-node",
     "apps/qoinlocker",
     "apps/frostweaver",
     "apps/icelynx",
+    "apps/fotrgate",
     "apps/qoin-admin",
 ]
 

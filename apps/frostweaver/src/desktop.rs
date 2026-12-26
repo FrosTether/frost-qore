@@ -75,7 +75,7 @@ impl Job {
                 .map_or("-".into(), |t| hex::encode(t.bytes()));
             let template = rpc(
                 self.port,
-                &format!("template {} {tx}", hex::encode(self.miner)),
+                &format!("template {} {tx}{}", hex::encode(self.miner), std::env::var("QOIN_TONE").map_or(String::new(), |hz| format!(" {hz}"))),
             )?;
             let mut b = Block::parse(&hex::decode(template).map_err(err)?)?;
             if b.miner != self.miner
@@ -839,7 +839,7 @@ impl Desk {
  ui.separator();
  ui.label("Send from one unlocked output. Enter your password above to sign.");
  if self.net==qoin_consensus::qtst(){
- ui.colored_label(CYAN,format!("ML-DSA-65   •   Sign now for heights {} through {}   •   Anchor {}",self.height,self.height.saturating_add(2),short(&hex::encode(self.tip))));
+ ui.colored_label(CYAN,format!("ML-DSA-87   •   Sign now for heights {} through {}   •   Anchor {}",self.height,self.height.saturating_add(2),short(&hex::encode(self.tip))));
  ui.small("If this block leaves the chain or the window expires, check the balance before signing again.");
  }
  ui.label("Destination lock");ui.add(egui::TextEdit::singleline(&mut self.to).desired_width(f32::INFINITY));

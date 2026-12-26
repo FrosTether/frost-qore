@@ -6,8 +6,18 @@ use std::{
     time::Duration,
 };
 /// Where to send a request: a bare port means this machine, or HOST:PORT.
+/// `fotr://HOST:PORT#FINGERPRINT` sends it over an fOTR v2 channel
+/// (post-quantum, forward-secret) to a node or gateway with that identity.
 pub trait Target {
     fn addr(&self) -> Result<SocketAddr>;
+    fn fotr(&self) -> Option<(String, String)> {
+        None
+    }
+}
+fn parse_fotr(t: &str) -> Option<(String, String)> {
+    let rest = t.strip_prefix("fotr://")?;
+    let (host, pin) = rest.rsplit_once('#')?;
+    (pin.len() == 32 && pin.bytes().all(|b| b.is_ascii_hexdigit())).then(|| (host.to_owned(), pin.to_owned()))
 }
 impl Target for u16 {
     fn addr(&self) -> Result<SocketAddr> {
@@ -15,7 +25,16 @@ impl Target for u16 {
     }
 }
 impl Target for &str {
+    fn fotr(&self) -> Option<(String, String)> {
+        parse_fotr(self)
+    }
     fn addr(&self) -> Result<SocketAddr> {
+        if let Some((host, _)) = parse_fotr(self) {
+            return host.as_str().addr();
+        }
+        if self.starts_with("fotr://") {
+            return Err(ErrorKind::InvalidInput.into());
+        }
         if let Ok(port) = self.parse::<u16>() {
             return port.addr();
         }
@@ -27,6 +46,9 @@ impl Target for &str {
 impl Target for &String {
     fn addr(&self) -> Result<SocketAddr> {
         self.as_str().addr()
+    }
+    fn fotr(&self) -> Option<(String, String)> {
+        parse_fotr(self)
     }
 }
 const LIMIT: usize = 65536;
@@ -54,13 +76,22 @@ pub fn setup(stream: &TcpStream) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(10)))
 }
 pub fn rpc(target: impl Target, cmd: &str) -> std::result::Result<String, String> {
-    let go = || -> Result<String> {
-        let mut s = TcpStream::connect_timeout(&target.addr()?, Duration::from_secs(5))?;
-        setup(&s)?;
-        send(&mut s, cmd)?;
-        read(s)
+    let r = if let Some((_, pin)) = target.fotr() {
+        let s = TcpStream::connect_timeout(&target.addr().map_err(|e| e.to_string())?, Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
+        setup(&s).map_err(|e| e.to_string())?;
+        let (mut s, mut session) = qoin_fotr::connect(s, &pin, None).map_err(str::to_owned)?;
+        session.send(&mut s, cmd.as_bytes()).map_err(str::to_owned)?;
+        String::from_utf8(session.recv(&mut s).map_err(str::to_owned)?).map_err(|_| "reply is not text".to_owned())?
+    } else {
+        let go = || -> Result<String> {
+            let mut s = TcpStream::connect_timeout(&target.addr()?, Duration::from_secs(5))?;
+            setup(&s)?;
+            send(&mut s, cmd)?;
+            read(s)
+        };
+        go().map_err(|e| e.to_string())?
     };
-    let r = go().map_err(|e| e.to_string())?;
     match r.strip_prefix("ERR ") {
         Some(e) => Err(e.to_string()),
         None => Ok(r),

@@ -4,11 +4,11 @@ use qoin_crypto::{check, sign};
 use qoin_primitives::hash;
 use std::{panic::{catch_unwind, AssertUnwindSafe}, slice};
 
-const PREFIX: &[u8] = b"QMEQNA02\x00\x00\x05\x39\x01\x01\x13\x01\x00\x01\x00\x00\x00\x00\x00\x03";
+const PREFIX: &[u8] = b"QMEQNA03\x00\x00\x05\x39\x01\x04\x13\x01\x00\x01\x00\x00\x00\x00\x00\x03";
 const KEYS: usize = 5; // payout, next receive, change, birth, voice
-const SK: usize = 4032;
-const PK: usize = 1952;
-const SIG: usize = 3309;
+const SK: usize = 4896;
+const PK: usize = 2592;
+const SIG: usize = 4627;
 const HEADER: usize = 24 + 16 + 24;
 const BODY: usize = KEYS * SK + 32 + 2 * SIG;
 const FILE: usize = HEADER + BODY + 16;
@@ -50,9 +50,13 @@ fn attest(body: &mut [u8], issue: bool) -> R<[u8; INFO]> {
 
 fn process(mode: u32, pass: &[u8], file: &mut [u8], out: &mut [u8]) -> Result<(), i32> {
     if pass.len()<16 || pass.len()>1024 || out.len()!=INFO { return Err(1); }
-    if mode==2 && file.len()==4096 {
+    if mode==2 && file.len()==WALLET {
         let sk=decrypt_bytes(file,pass,TAG).map_err(|_| 6)?;
         out[..32].copy_from_slice(&address(&sk).map_err(|_| 7)?);
+        return Ok(());
+    }
+    if mode==2 && file.len()==4096 {
+        out[..32].copy_from_slice(&legacy_address(file,pass).map_err(|_| 6)?);
         return Ok(());
     }
     if file.len()!=FILE || mode>1 {return Err(1);}
@@ -87,7 +91,7 @@ fn process(mode: u32, pass: &[u8], file: &mut [u8], out: &mut [u8]) -> Result<()
 pub unsafe extern "C" fn frost_qore_wallet(mode:u32, p:*const u8, n:usize,
         f:*mut u8, m:usize, info:*mut u8) -> i32 {
     if p.is_null() || f.is_null() || info.is_null() || !(16..=1024).contains(&n)
-        || !matches!(m,FILE|4096) {return 1;}
+        || !matches!(m,FILE|WALLET|4096) {return 1;}
     catch_unwind(AssertUnwindSafe(|| {
         let pass=unsafe{slice::from_raw_parts(p,n)};
         let file=unsafe{slice::from_raw_parts_mut(f,m)};

@@ -116,7 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         println!(
-            "tx={} input={} recipient={} amount={} fee={} suite=0101",
+            "tx={} input={} recipient={} amount={} fee={} suite=0104",
             hex::encode(t.id(&net)),
             hex::encode(t.input),
             hex::encode(t.recipient),
@@ -165,6 +165,7 @@ fn shared(
         }
         let mut owners = vec![b.miner];
         owners.extend(b.shares().iter().map(|s| s.owner));
+        owners.extend(b.verifiers().iter().map(|v| v.owner));
         owners.sort_unstable();
         owners.dedup();
         let split: Vec<_> = owners
@@ -173,17 +174,22 @@ fn shared(
             .collect();
         if pick.is_none() || pick == Some(height) {
             println!(
-                "{} height={height} block={} sealed_by={} shares={} payout={} unlock={}",
+                "{} height={height} block={} sealed_by={}{} shares={} verifiers={} payout={} unlock={}",
                 fields[0],
                 hex::encode(b.h.block_id()),
                 hex::encode(b.miner),
+                tone(b.tone),
                 b.shares().len(),
+                b.verifiers().len(),
                 display(b.payout),
                 height + qoin_primitives::monetary::mainnet::COINBASE_MATURITY,
             );
             if pick.is_some() {
                 for s in b.shares() {
-                    println!("share owner={} nonce={}", hex::encode(s.owner), s.nonce);
+                    println!("share owner={} nonce={}{}", hex::encode(s.owner), s.nonce, tone(s.tone));
+                }
+                for v in b.verifiers() {
+                    println!("verifier owner={} nonce={}", hex::encode(v.owner), v.nonce);
                 }
                 for (owner, value) in &split {
                     println!("reward owner={} amount={}", hex::encode(owner), display(*value));
@@ -202,4 +208,9 @@ fn shared(
     println!("Verified {} blocks on {}", count, fields[0]);
     println!("{}", fields.join(" "));
     Ok(())
+}
+
+/// " tone=528Hz" for a recorded solfeggio, nothing when the network has none.
+fn tone(t: u8) -> String {
+    qoin_consensus::SOLFEGGIO.get(usize::from(t)).map_or(String::new(), |hz| format!(" tone={hz}Hz"))
 }

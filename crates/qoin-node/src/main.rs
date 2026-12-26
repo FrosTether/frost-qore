@@ -28,7 +28,13 @@ struct Round {
     block: Block,
 }
 struct Chain {
-    pending: std::collections::BTreeSet<qoin_consensus::Share>,
+    pending: qoin_consensus::Queue<qoin_consensus::Share>,
+    /// Verifier proofs for the current parent (OM-REHEARSAL).
+    verifiers: qoin_consensus::Queue<qoin_consensus::Verify>,
+    /// OM-REHEARSAL: proofs from the search the tip just closed, for the next block.
+    ready: (Hash, qoin_consensus::Queue<qoin_consensus::Share>, qoin_consensus::Queue<qoin_consensus::Verify>),
+    /// (parent id, digest of the parent's sine), so a verify request costs one RandomX hash.
+    sine: Option<(Hash, Hash)>,
     round: Option<Round>,
     dir: PathBuf,
     receipts: PathBuf,
@@ -180,7 +186,13 @@ impl Chain {
             wins
         );
         if wins {
-            self.pending.clear();
+            let (shares, verifiers) = (std::mem::take(&mut self.pending), std::mem::take(&mut self.verifiers));
+            let closed = b.h.prev_block_id;
+            if closed == self.tip {
+                self.ready = (closed, shares, verifiers);
+            } else if closed != self.ready.0 {
+                self.ready = Default::default();
+            }
             self.tip = id
         }
         self.entries.insert(
@@ -210,18 +222,59 @@ impl Chain {
             ["share-job"] if qoin_consensus::shared_network(s.net) => {
                 Ok(format!("{} {} {}", hex::encode(s.parent), s.next, s.bits()?))
             }
-            ["share", parent, owner, nonce] if qoin_consensus::shared_network(s.net) => {
-                let share = qoin_consensus::Share {owner: parse_hash(owner)?, nonce: nonce.parse()?};
-                let job = (s.parent, s.next, s.bits()?);
-                if parse_hash(parent)? != job.0 || self.pending.contains(&share)
-                    || self.pending.len() >= qoin_consensus::rewards::MAX_SHARES {
-                    return Err("stale, duplicate or full share set".into());
+            ["share", parent, owner, nonce, rest @ ..] if qoin_consensus::shared_network(s.net) && rest.len() <= 1 => {
+                let tone = tone_arg(rest.first().copied())?;
+                let share = qoin_consensus::Share {owner: parse_hash(owner)?, nonce: nonce.parse()?, tone};
+                let (net, open, closed) = (s.net, s.open_job()?, s.proof_job()?);
+                // A proof that arrives just after its round closed still counts for the next block.
+                let (job, queue) = match (parse_hash(parent)?, closed) {
+                    (p, _) if p == open.parent => (open, &mut self.pending),
+                    (p, Some(j)) if p == j.parent => { self.ready.0 = p; (j, &mut self.ready.1) }
+                    _ => return Err("stale share".into()),
+                };
+                if queue.contains(&share) { return Err("duplicate share".into()); }
+                let draw = share.draw_on(net, job.parent, job.height, job.bits, &mut self.worker)?.ok_or("invalid share")?;
+                if !queue.offer(share, draw, qoin_consensus::rewards::MAX_SHARES) {
+                    return Ok("valid, but this block's places hold better draws".into());
                 }
-                if !share.valid_on(s.net, job.0, job.1, job.2, &mut self.worker)? {
-                    return Err("invalid share".into());
+                Ok("counted for an upcoming block".into())
+            }
+            ["verify-job"] if s.net == qoin_consensus::rehearsal_id() => {
+                let (parent, next, bits) = (s.parent, s.next, s.bits()?);
+                let sine = match self.sine { Some((p, d)) if p == parent => d, _ => s.parent_sine() };
+                self.sine = Some((parent, sine));
+                Ok(format!("{} {} {} {}", hex::encode(parent), next, bits, hex::encode(sine)))
+            }
+            ["verify", parent, owner, nonce] if s.net == qoin_consensus::rehearsal_id() => {
+                let v = qoin_consensus::Verify { owner: parse_hash(owner)?, nonce: nonce.parse()? };
+                let (net, open, closed) = (s.net, s.open_job()?, s.proof_job()?);
+                let (job, queue) = match (parse_hash(parent)?, closed) {
+                    (p, _) if p == open.parent => (open, &mut self.verifiers),
+                    (p, Some(j)) if p == j.parent => { self.ready.0 = p; (j, &mut self.ready.2) }
+                    _ => return Err("stale verifier proof".into()),
+                };
+                if queue.contains(&v) { return Err("duplicate verifier proof".into()); }
+                if job.wave == EMPTY { return Err("no parent sine to verify".into()); }
+                let sine = match self.sine {
+                    Some((p, d)) if p == job.parent => d,
+                    _ => qoin_consensus::sine_digest(&job.wave),
+                };
+                self.sine = Some((job.parent, sine));
+                let draw = v.draw_on(net, job.parent, sine, job.height, job.bits, &mut self.worker)?.ok_or("invalid verifier proof")?;
+                if !queue.offer(v, draw, qoin_consensus::rewards::MAX_VERIFIERS) {
+                    return Ok("valid, but this block's places hold better draws".into());
                 }
-                self.pending.insert(share);
-                Ok("queued for next template on this parent".into())
+                Ok("counted for an upcoming block".into())
+            }
+            // Proofs waiting here, as commands a peer can check and add to its own node.
+            ["pool"] if s.net == qoin_consensus::rehearsal_id() => {
+                let mut lines = vec!["POOL".to_owned()];
+                for (parent, shares, verifiers) in [(s.parent, &self.pending, &self.verifiers), (self.ready.0, &self.ready.1, &self.ready.2)] {
+                    let p = hex::encode(parent);
+                    lines.extend(shares.list().iter().map(|x| format!("share {p} {} {} {}", hex::encode(x.owner), x.nonce, x.tone)));
+                    lines.extend(verifiers.list().iter().map(|x| format!("verify {p} {} {}", hex::encode(x.owner), x.nonce)));
+                }
+                Ok(lines.join("\n"))
             }
             ["reveal", height] if phased(s.net) => {
                 Ok(format!("{:016X}",self.at(height.parse()?)?.block.reveal()))
@@ -304,7 +357,7 @@ impl Chain {
             ["get", n] => Ok(hex::encode(self.at(n.parse()?)?.block.bytes())),
             ["tape", n] => Ok(hex::encode(self.at(n.parse()?)?.tape)),
             ["wait"] => Ok("0".to_owned()),
-            ["template", miner, payment] => {
+            ["template", miner, payment, rest @ ..] if rest.len() <= 1 => {
                 let tx = if *payment == "-" {
                     None
                 } else {
@@ -316,7 +369,17 @@ impl Chain {
                     .ok_or("clock")?;
                 let mut b = s.template(parse_hash(miner)?, tx, ts)?;
                 if qoin_consensus::shared_network(s.net) {
-                    b.include_shares(self.pending.iter().copied().collect())?;
+                    let closed = s.net == qoin_consensus::rehearsal_id();
+                    b.include_shares(if closed { self.ready.1.list() } else { self.pending.list() })?;
+                }
+                if s.net == qoin_consensus::rehearsal_id() {
+                    b.include_verifiers(self.ready.2.list())?;
+                }
+                if s.net == qoin_consensus::rehearsal_id() {
+                    let tone = tone_arg(rest.first().copied())?;
+                    b.set_tone(if tone == qoin_consensus::NO_TONE { return Err("OM-REHEARSAL templates name the winner's solfeggio (174..963 Hz)".into()) } else { tone })?;
+                } else if !rest.is_empty() {
+                    return Err("only OM-REHEARSAL records a solfeggio".into());
                 }
                 let bytes = hex::encode(b.bytes());
                 if strict {
@@ -389,8 +452,8 @@ fn main() -> R<()> {
         let mut verifier = Worker::default();
         for path in &a[2..] {
             let mut raw = Vec::new();
-            File::open(path)?.take(8193).read_to_end(&mut raw)?;
-            if raw.len() > 8192 { return Err("oversize OM block".into()); }
+            File::open(path)?.take(qoin_consensus::MAX_BLOCK_BYTES as u64 + 1).read_to_end(&mut raw)?;
+            if raw.len() > qoin_consensus::MAX_BLOCK_BYTES { return Err("oversize OM block".into()); }
             let block = Block::parse(&raw)?;
             if block.h.timestamp > now()? {return Err("future timestamp".into());}
             state = state.verify(&block, &mut verifier)?;
@@ -479,7 +542,7 @@ fn main() -> R<()> {
         fs::create_dir_all(&receipts)?;
     }
     let mut chain = Chain {
-        pending: Default::default(),
+        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
         round: None,
         receipts,
         dir,
@@ -497,7 +560,7 @@ fn main() -> R<()> {
     }
     files.sort();
     for p in files {
-        if p.metadata()?.len() > 5551 {
+        if p.metadata()?.len() > qoin_consensus::MAX_BLOCK_BYTES as u64 {
             return Err("oversize block".into());
         }
         let b = Block::parse(&fs::read(&p)?)?;
@@ -565,12 +628,22 @@ struct Job {
     reply: mpsc::Sender<String>,
 }
 
+/// A solfeggio given as Hz (174..963) or index (0..8); none means NO_TONE.
+fn tone_arg(arg: Option<&str>) -> Result<u8, Box<dyn std::error::Error>> {
+    let Some(a) = arg else { return Ok(qoin_consensus::NO_TONE) };
+    let n: u16 = a.parse()?;
+    let i = qoin_consensus::SOLFEGGIO.iter().position(|&hz| hz == n)
+        .or_else(|| (usize::from(n) < 9).then_some(usize::from(n)))
+        .ok_or("pick one of the nine solfeggio tones")?;
+    Ok(i as u8)
+}
+
 /// Commands a stranger may send. Mining rounds (template, seal, finish) and
 /// everything that touches local state other than validated relay stay on
 /// the loopback port.
 const PUBLIC: &[&str] = &[
     "status", "get", "tape", "balance", "coins", "resolve", "handle", "lesson", "qlc", "reveal",
-    "share-job", "share", "submit",
+    "share-job", "share", "submit", "verify-job", "verify", "pool",
 ];
 const PUBLIC_CONNECTIONS: usize = 16;
 
@@ -647,7 +720,7 @@ fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
     }
     let work = |f: &[&str]| f[5].parse::<u64>().map_err(|_| "bad status".to_string());
     if work(&t)? <= work(&o)? {
-        return Ok(());
+        return pull_pool(peer, jobs);
     }
     let height: u64 = t[2].parse().map_err(|_| "bad status")?;
     if height > LIMIT as u64 {
@@ -655,7 +728,7 @@ fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
     }
     for n in 0..height {
         let block = qoin_p2p::rpc(peer, &format!("get {n}"))?;
-        if block.len() > 2 * 5551 || !block.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if block.len() > 2 * qoin_consensus::MAX_BLOCK_BYTES || !block.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("bad block from peer".into());
         }
         let result = ask(jobs, format!("submit {block}"), false).ok_or("node busy")?;
@@ -665,13 +738,27 @@ fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
             }
         }
     }
+    pull_pool(peer, jobs)
+}
+
+/// Copy a peer's waiting proofs, so whichever node makes the next block pays
+/// the listeners and icelinkers of both. Every proof is checked again here.
+fn pull_pool(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
+    let Ok(pool) = qoin_p2p::rpc(peer, "pool") else { return Ok(()) };
+    let limit = 2 * (qoin_consensus::rewards::MAX_SHARES + qoin_consensus::rewards::MAX_VERIFIERS);
+    for line in pool.lines().skip(1).take(limit) {
+        if line.starts_with("share ") || line.starts_with("verify ") {
+            ask(jobs, line.into(), true).ok_or("node busy")?;
+        }
+    }
     Ok(())
 }
+
 
 #[test]
 fn shorter_harder_chain_wins() -> R<()> {
     let mut c = Chain {
-        pending: Default::default(),
+        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
         round: None,
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
@@ -725,7 +812,7 @@ fn reward_spacing_and_restart() -> R<()> {
     ));
     fs::create_dir(&d)?;
     let fresh = || Chain {
-        pending: Default::default(),
+        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
         round: None,
         dir: d.clone(),
         receipts: d.clone(),
@@ -788,7 +875,7 @@ fn reward_spacing_and_restart() -> R<()> {
 #[test]
 fn no_shortcut_for_first_reward() -> R<()> {
     let mut c = Chain {
-        pending: Default::default(),
+        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
         round: None,
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
@@ -844,11 +931,11 @@ fn no_shortcut_for_first_reward() -> R<()> {
 fn pool_snapshot_and_replay() -> R<()> {
     let net = qoin_consensus::om_id();
     let mut chain = Chain {
-        pending: Default::default(), round: None, dir: PathBuf::new(),
+        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None, dir: PathBuf::new(),
         receipts: PathBuf::new(), initial: State::new(net), tip: net,
         entries: BTreeMap::new(), worker: Worker::default(),
     };
-    let mut proof = qoin_consensus::Share{owner:[2;32], nonce:0};
+    let mut proof = qoin_consensus::Share{owner:[2;32], nonce:0, tone: qoin_consensus::NO_TONE};
     while !proof.valid(net,0,chain.initial.bits()?,&mut chain.worker)? { proof.nonce+=1; }
     let submit = format!("share {} {} {}",hex::encode(net),hex::encode(proof.owner),proof.nonce);
     chain.request(&submit)?;
@@ -867,45 +954,68 @@ fn pool_snapshot_and_replay() -> R<()> {
 }
 
 #[test]
-fn rehearsal_pool_pays_shares_and_stays_off_mainnet() -> R<()> {
+fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
     let net = qoin_consensus::rehearsal_id();
     assert_ne!(net, qoin_consensus::om_id());
     assert_ne!(net, mainnet_id());
-    let mut chain = Chain {
-        pending: Default::default(), round: None, dir: PathBuf::new(),
+    let node = || Chain {
+        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None, dir: PathBuf::new(),
         receipts: PathBuf::new(), initial: State::new(net), tip: net,
         entries: BTreeMap::new(), worker: Worker::default(),
     };
+    let (mut chain, mut peer) = (node(), node());
     assert!(chain.request("status")?.starts_with("OM-REHEARSAL "));
-    let job = chain.request("share-job")?;
-    assert!(job.starts_with(&hex::encode(net)));
     let bits = chain.initial.bits()?;
-    let mut proof = qoin_consensus::Share { owner: [2; 32], nonce: 0 };
-    while !proof.valid_on(net, net, 0, bits, &mut chain.worker)? { proof.nonce += 1; }
-    let submit = format!("share {} {} {}", hex::encode(net), hex::encode(proof.owner), proof.nonce);
+    let share = |c: &mut Chain, parent: Hash, height: u64, from: u64| -> R<String> {
+        let mut p = qoin_consensus::Share { owner: [2; 32], nonce: from, tone: 7 };
+        while !p.valid_on(net, parent, height, bits, &mut c.worker)? { p.nonce += 1; }
+        Ok(format!("share {} {} {} 852", hex::encode(parent), hex::encode(p.owner), p.nonce))
+    };
+    let miner = hex::encode([1u8; 32]);
+    assert!(chain.request(&format!("template {miner} -")).is_err());
+    // Block 0 starts, then a listener mines during it.
+    let mut b0 = Block::parse(&hex::decode(chain.request(&format!("template {miner} - 528"))?)?)?;
+    let submit = share(&mut chain, net, 0, 0)?;
     chain.request(&submit)?;
     assert!(chain.request(&submit).is_err());
-    let raw = chain.request(&format!("template {} -", hex::encode([1u8; 32])))?;
-    let mut b = Block::parse(&hex::decode(raw)?)?;
-    assert_eq!(b.h.magic, qoin_primitives::header::REHEARSAL_MAGIC);
-    assert_eq!(b.shares(), &[proof]);
-    b.seal([11; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
-    while !chain.worker.valid(&b.h, &net)? { b.h.nonce += 1; }
+    let finish = |c: &mut Chain, b: &mut Block| -> R<String> {
+        b.seal([11; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
+        while !c.worker.valid(&b.h, &net)? { b.h.nonce += 1; }
+        c.ingest_at(b.clone(), false, b.h.timestamp)
+    };
+    assert!(finish(&mut chain, &mut b0)?.contains("payout=31.33703149"));
     // The same bytes never verify on the OM anchor or the mainnet candidate.
     for other in [qoin_consensus::om_id(), mainnet_id()] {
-        assert!(State::new(other).verify(&b, &mut Worker::default()).is_err());
+        assert!(State::new(other).verify(&b0, &mut Worker::default()).is_err());
     }
-    let line = chain.ingest_at(b.clone(), false, b.h.timestamp)?;
-    assert!(line.contains("payout=13.37013370"));
-    let s = chain.state();
-    assert_eq!(s.issued, 1_337_013_370);
-    assert_eq!(s.coins.len(), 2);
-    let miner = &s.coins[&b.reward_id([1; 32])];
-    let sharer = &s.coins[&b.reward_id([2; 32])];
-    assert_eq!(miner.value + sharer.value, 1_337_013_370);
-    assert!(miner.value > sharer.value);
-    assert_eq!((miner.unlock, sharer.unlock), (60, 60));
-    assert!(chain.request(&format!("balance {}", hex::encode([2u8; 32])))?.contains("immature="));
+    // An icelinker checks block 0's sine during block 1's round.
+    let sine = chain.state().parent_sine();
+    let mut v = qoin_consensus::Verify { owner: [5; 32], nonce: 0 };
+    while !v.valid_on(net, b0.h.block_id(), sine, 1, chain.state().bits()?, &mut chain.worker)? { v.nonce += 1; }
+    chain.request(&format!("verify {} {} {}", hex::encode(b0.h.block_id()), hex::encode(v.owner), v.nonce))?;
+    // A peer that has block 0 can take over both waiting proofs.
+    peer.ingest_at(b0.clone(), false, b0.h.timestamp)?;
+    let pool = chain.request("pool")?;
+    assert_eq!(pool.lines().count(), 3);
+    for line in pool.lines().skip(1) { peer.request(line)?; }
+    assert_eq!(peer.request("pool")?, pool);
+    // Block 1 pays the listener for the round it mined in; block 2 pays the icelinker.
+    let next = |c: &mut Chain, time: u64| -> R<Block> {
+        let s = c.state();
+        let mut b = s.template([1; 32], None, time)?;
+        b.include_shares(c.ready.1.list())?;
+        b.include_verifiers(c.ready.2.list())?;
+        b.set_tone(4)?;
+        finish(c, &mut b)?;
+        Ok(b)
+    };
+    let b1 = next(&mut chain, b0.h.timestamp + 300)?;
+    assert_eq!(b1.shares().len(), 1);
+    let paid = &chain.state().coins[&b1.reward_id([2; 32])];
+    assert!(paid.value > 0 && paid.unlock == 61);
+    let b2 = next(&mut chain, b0.h.timestamp + 600)?;
+    assert_eq!(chain.state().coins[&b2.reward_id([5; 32])].value, b2.payout / 5);
+    assert!(chain.request(&submit).is_err());
     Ok(())
 }
 
@@ -921,7 +1031,7 @@ fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
         fs::create_dir_all(d)?;
     }
     let chain = |receipts: &PathBuf| Chain {
-        pending: Default::default(), round: None, dir: blocks.clone(),
+        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None, dir: blocks.clone(),
         receipts: receipts.clone(), initial: State::new(qtst()), tip: qtst(),
         entries: BTreeMap::new(), worker: Worker::default(),
     };

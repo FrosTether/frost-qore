@@ -12,7 +12,7 @@ Save a .qme file through the Android document picker. Select Drive for a cloud c
 
 ## Storage and tests
 
-QMEQNA02 is 26,890 bytes. The header starts with the 24-byte format, network and KDF prefix in mobile.rs, followed by a 16-byte random salt and 24-byte nonce. Argon2id version 19 uses 65536 KiB, three passes and one lane. XChaCha20-Poly1305 authenticates the entire header and encrypts five 4032-byte secret keys, a 32-byte random name salt and two 3309-byte signatures. The app reopens the output in memory, writes ciphertext to a temporary file in private app storage, syncs, verifies, renames and reads back. It uses no hard links or wallet staging in Rust.
+QMEQNA03 (ML-DSA-87, suite 0x0104) is 33,846 bytes. The header starts with the 24-byte format, network and KDF prefix in mobile.rs, followed by a 16-byte random salt and 24-byte nonce. Argon2id version 19 uses 65536 KiB, three passes and one lane. XChaCha20-Poly1305 authenticates the entire header and encrypts five 4896-byte secret keys, a 32-byte random name salt and two 4627-byte signatures. The app reopens the output in memory, writes ciphertext to a temporary file in private app storage, syncs, verifies, renames and reads back. It uses no hard links or wallet staging in Rust.
 
 The Java and JNI host tests run against the actual Rust library. The emulator build adds a test-only instrumentation class to exercise real app-private storage and UI generation, lock and unlock. The installable ARM64 package excludes instrumentation. The emulator does not exercise Drive, a physical phone, transactions or chain registration. The app uses FLAG_SECURE, so screenshots may appear black.
 

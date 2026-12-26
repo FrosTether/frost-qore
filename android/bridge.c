@@ -11,7 +11,7 @@ JNIEXPORT jint JNICALL Java_dev_finux_qoin_Vault_core(JNIEnv *e,jclass c,jint mo
     (void)c;
     if(!p||!file||!info||mode<0||mode>2) return 1;
     jsize n=(*e)->GetArrayLength(e,p), m=(*e)->GetArrayLength(e,file);
-    if(n<16||n>1024||m!=(mode==2?4096:26890)||(*e)->GetArrayLength(e,info)!=192)return 1;
+    if(n<16||n>1024||m!=(mode==2?4096:33846)||(*e)->GetArrayLength(e,info)!=192)return 1;
     uint8_t pass[1024],out[192]={0};
     (*e)->GetByteArrayRegion(e,p,0,n,(jbyte*)pass);
     if((*e)->ExceptionCheck(e)){wipe(pass,sizeof pass);return 8;}

@@ -1,14 +1,18 @@
-//! Experimental suite adapters. Only ML-DSA-65 is activated in QDEV.
+//! Suite adapters. ML-DSA-87 (FIPS 204, category 5) is the active spending suite.
+//! ML-DSA-65 stays as a legacy adapter only; consensus no longer accepts it.
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
 pub type Secret = Zeroizing<Vec<u8>>;
-pub const ML: u16 = 0x0101;
+/// Active suite: ML-DSA-87.
+pub const ML: u16 = 0x0104;
+/// Legacy ML-DSA-65 (retired from consensus).
+pub const ML65: u16 = 0x0101;
 pub const SLH128: u16 = 0x0102;
 pub const SLH192: u16 = 0x0103;
 const CTX: &[u8] = b"WAVENOTE_SPEND_V2";
 type R<T> = Result<T, &'static str>;
 pub fn lock(suite: u16, pk: &[u8]) -> R<[u8; 32]> {
-    if !matches!((suite, pk.len()), (ML, 1952) | (SLH128, 32) | (SLH192, 48)) {
+    if !matches!((suite, pk.len()), (ML, 2592) | (ML65, 1952) | (SLH128, 32) | (SLH192, 48)) {
         return Err("unsupported suite or public key");
     }
     let mut h = Sha3_256::new();
@@ -38,13 +42,14 @@ macro_rules! adapter{
  }
  }
 }
-adapter!(ml, fips204, ml_dsa_65);
+adapter!(ml, fips204, ml_dsa_87);
+adapter!(ml65, fips204, ml_dsa_65);
 adapter!(s128, fips205, slh_dsa_shake_128s, true);
 adapter!(s192, fips205, slh_dsa_shake_192s, true);
 macro_rules! dispatch{
  ($name:ident($($a:ident:$ty:ty),*) -> $r:ty)=>{
  pub fn $name(suite:u16,$($a:$ty),*) ->R<$r>{
- match suite{ML=>ml::$name($($a),*),SLH128=>s128::$name($($a),*),SLH192=>s192::$name($($a),*),_=>Err("suite disabled")}
+ match suite{ML=>ml::$name($($a),*),ML65=>ml65::$name($($a),*),SLH128=>s128::$name($($a),*),SLH192=>s192::$name($($a),*),_=>Err("suite disabled")}
  }
  }
 }
@@ -57,7 +62,7 @@ mod tests {
     use super::*;
     #[test]
     fn signatures() {
-        for s in [ML, SLH128, SLH192] {
+        for s in [ML, ML65, SLH128, SLH192] {
             let sk = create(s).unwrap();
             let pk = public(s, &sk).unwrap();
             let sig = sign(s, &sk, b"QDEV").unwrap();
@@ -66,5 +71,8 @@ mod tests {
             assert!(check(s, &pk, b"QDEV", &sig[1..]).is_err());
         }
         assert!(create(0x301).is_err());
+        let sk = create(ML).unwrap();
+        assert_eq!((sk.len(), public(ML, &sk).unwrap().len()), (4896, 2592));
+        assert_eq!(sign(ML, &sk, b"x").unwrap().len(), 4627);
     }
 }

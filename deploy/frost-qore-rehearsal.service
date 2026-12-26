@@ -1,5 +1,5 @@
 [Unit]
-Description=FrostQoin OM-REHEARSAL node (zero value) with a public port for QoinWeaver and Qoin.me
+Description=FrostQoin OM-REHEARSAL node (zero value) with a public port for FrostWeaver and Qoin.me
 After=network.target
 
 [Service]

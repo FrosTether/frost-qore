@@ -8,13 +8,13 @@ pub const WAV_DIGEST: Hash = [0xa0,0x58,0xa5,0x80,0x4a,0xa2,0x8e,0xca,0xcf,0x61,
 pub fn network() -> Hash {
     hash(&[b"QOIN/OM/anchor/v2/shared-20-80-12", &mainnet_id(), &WAV_DIGEST])
 }
-/// Private OM rehearsal network. Same consensus rules and monetary schedule as
-/// the OM anchor, but a distinct network id and header magic, so no rehearsal
+/// Private OM rehearsal network. It runs the fair-launch rules (work-weighted
+/// verifiers, `monetary::fair` rewards) ahead of the OM anchor, with a distinct network id and header magic, so no rehearsal
 /// block, share, coin or signature is valid on the OM anchor or QOIN mainnet.
 /// NEW (Dec 19 2026): not a recovered historical design; awaiting owner review.
 pub fn rehearsal_network() -> Hash {
     hash(&[
-        b"QOIN/OM-REHEARSAL/v2/zero-value/sine-window-288",
+        b"QOIN/OM-REHEARSAL/v3-fair-launch/zero-value/sine-window-288",
         &network(),
     ])
 }

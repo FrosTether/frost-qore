@@ -9,7 +9,14 @@ use rand_core::{OsRng, RngCore};
 use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 use zeroize::Zeroizing;
 type R<T> = Result<T, &'static str>;
-const TAG: &[u8; 8] = b"QDEVSK01";
+const TAG: &[u8; 8] = b"QDEVSK02";
+/// Retired ML-DSA-65 wallet tag, read only for importing old keys.
+pub const LEGACY_TAG: &[u8; 8] = b"QDEVSK01";
+/// QDEVSK02: tag 8 + salt 16 + nonce 24 + ML-DSA-87 secret 4896 + tag 16.
+pub const WALLET: usize = 8 + 40 + 4896 + 16;
+fn wallet_len(tag: &[u8; 8]) -> usize {
+    if tag == LEGACY_TAG { 4096 } else { WALLET }
+}
 pub fn password() -> R<Zeroizing<String>> {
     let p = Zeroizing::new(
         if std::env::var_os("QDEV_PASSWORD_PIPE").is_some() {
@@ -76,18 +83,23 @@ fn create_encrypted(file: &Path, p: &[u8], tag: &[u8; 8]) -> R<Hash> {
 pub fn address(sk: &Secret) -> R<Hash> {
     lock(ML, &public(ML, sk)?)
 }
+/// Address of a retired QDEVSK01 (ML-DSA-65) key, for import screens only.
+pub fn legacy_address(file: &[u8], p: &[u8]) -> R<Hash> {
+    let sk = decrypt_bytes(file, p, LEGACY_TAG)?;
+    lock(qoin_crypto::ML65, &public(qoin_crypto::ML65, &sk)?)
+}
 pub fn unlock(file: &Path, p: &[u8]) -> R<Secret> {
     decrypt(file, p, TAG)
 }
 fn decrypt(file: &Path, p: &[u8], tag: &[u8; 8]) -> R<Secret> {
-    if file.metadata().map_err(|_| "missing wallet")?.len() != 4096 {
+    if file.metadata().map_err(|_| "missing wallet")?.len() != wallet_len(tag) as u64 {
         return Err("wallet size");
     }
     let b = std::fs::read(file).map_err(|_| "wallet file")?;
     decrypt_bytes(&b, p, tag)
 }
 fn decrypt_bytes(b: &[u8], p: &[u8], tag: &[u8; 8]) -> R<Secret> {
-    if b.len() != 4096 || &b[..8] != tag {
+    if b.len() != wallet_len(tag) || &b[..8] != tag {
         return Err("wrong wallet format");
     }
     let plain = cipher(p, &b[8..24])?
@@ -121,8 +133,8 @@ pub fn identity(file: &Path, pass: &[u8]) -> R<Secret> {
 
 // The authenticated payload contains a fixed 32-byte name and a complete
 // original encrypted wallet. No password or plaintext spend key is serialized.
-const BACKUP: &[u8; 8] = b"QTSTBK01";
-const SIZE: usize = 8 + 40 + 32 + 4096 + 16;
+const BACKUP: &[u8; 8] = b"QTSTBK02";
+const SIZE: usize = 8 + 40 + 32 + WALLET + 16;
 fn open_bundle(file: &Path, p: &[u8]) -> R<(Hash, Hash, Vec<u8>)> {
     let b = read_exact_file(file, SIZE)?;
     if &b[..8] != BACKUP {
@@ -157,7 +169,7 @@ fn read_exact_file(path: &Path, n: usize) -> R<Vec<u8>> {
     Ok(bytes)
 }
 pub fn backup_named(src: &Path, dst: &Path, p: &[u8], owner: Hash, name: Hash) -> R<()> {
-    let wallet = read_exact_file(src, 4096)?;
+    let wallet = read_exact_file(src, WALLET)?;
     if address(&decrypt_bytes(&wallet, p, TAG)?)? != owner {
         return Err("handle belongs to a different wallet");
     }

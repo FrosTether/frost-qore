@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if data.len() != 5261 {
                 return Err("invalid association length".into());
             }
-            let (pk, sig) = data.split_at(1952);
+            let (pk, sig) = data.split_at(2592);
             if hex::encode(qoin_crypto::lock(ML, pk)?) != *expected {
                 return Err("wrong identity".into());
             }

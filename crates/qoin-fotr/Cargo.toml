@@ -1,0 +1,16 @@
+[package]
+name = "qoin-fotr"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+description = "fOTR v2: post-quantum, forward-secret, deniable channel (ML-KEM-1024 + X25519, KEM ratchet)"
+
+[dependencies]
+sha3.workspace = true
+hex.workspace = true
+zeroize.workspace = true
+fips203 = "=0.4.3"
+x25519-dalek = { version = "=2.0.1", features = ["static_secrets", "zeroize"] }
+chacha20 = "=0.9.1"
+rand_core = { version = "0.6", features = ["getrandom"] }

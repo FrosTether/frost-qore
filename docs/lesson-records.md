@@ -5,7 +5,7 @@ anyone can check that the owner approved a pack and when.
 
 - A record is a zero-value payment with `input = lesson_input()`
   (SHA3 of `QOIN/LESSON/1`), `recipient = pack id`, `amount = 0`, `fee = 0`.
-- It is signed with ML-DSA-65 under the domain `QOIN_LESSON_V1` and anchored to
+- It is signed with ML-DSA-87 under the domain `QOIN_LESSON_V1` and anchored to
   one of the last three blocks, like a name registration.
 - The signing wallet must already own a `name.qoin.me` handle.
 - Each pack id can be recorded once. The chain keeps the signer's lock and the

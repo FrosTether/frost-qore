@@ -1,14 +1,14 @@
-//! FMQRC001 is a candidate export only, not an alias for any prior format.
+//! FMQRC002 (ML-DSA-87) is a candidate export only, not an alias for any prior format.
 use super::*;
 use qoin_primitives::mainnet_id;
-const MAGIC: &[u8; 8] = b"FMQRC001";
-pub const SIZE: usize = 42 + 40 + 4032 + 16;
+const MAGIC: &[u8; 8] = b"FMQRC002";
+pub const SIZE: usize = 42 + 40 + 4896 + 16;
 pub fn open(b: &[u8], pass: &[u8]) -> R<Secret> {
     if b.starts_with(b"FMPROT01") {
         return Err("FMPROT01 prototype cannot be imported on mainnet");
     }
     if b.len() != SIZE || !b.starts_with(MAGIC) {
-        return Err("Unsupported backup. Expected FrostMint RC FMQRC001");
+        return Err("Unsupported backup. Expected FrostMint RC FMQRC002");
     }
     if b[8..40] != mainnet_id() {
         return Err("Wrong QOIN network");

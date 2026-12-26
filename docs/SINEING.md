@@ -11,7 +11,7 @@ The name is the point: the payment is **signed**, then sent as a **sine**.
 
 ## What SINEing is and isn't
 
-- It carries a **signed payment** (`Payment::bytes()`, 5375 bytes with an
+- It carries a **signed payment** (`Payment::bytes()`, 7333 bytes with an
   anchor). Nothing else goes over audio.
 - It never carries a private key, seed, backup, password or `.qme` file.
   Anyone in the room can record the sound, so only data that will be public
@@ -48,7 +48,7 @@ Receiver
 | Version | 1 | `0x01` |
 | Network id | 32 | Receiver refuses frames for another network |
 | Length | 2 | Payment length, big endian |
-| Payment | 5375 | Exactly `Payment::bytes()` |
+| Payment | 7333 | Exactly `Payment::bytes()` |
 | SHA3-256 of all above | 32 | Integrity check before parsing |
 
 The frame is split into numbered blocks with forward error correction
@@ -71,7 +71,7 @@ transfer and missing blocks can be replayed on their own.
 1. **Signed payments only.** The encoder refuses any input that isn't a
    parseable `Payment`.
 2. **Verify before showing.** The receiver checks the frame hash, the network
-   id, the ML-DSA-65 signature and that the recipient lock is its own before
+   id, the ML-DSA-87 signature and that the recipient lock is its own before
    it shows an amount.
 3. **Forgeries are harmless.** A fake SINE fails the signature check.
 4. **Replays are harmless.** A recorded SINE replays the same payment id,
@@ -93,7 +93,7 @@ minutes after the sender last synced.
 (`SINE_WINDOW`, about 24 hours at 300 s).** Consensus changes in
 `crates/qoin-consensus/src/lib.rs`:
 
-- `Payment` has a `sine` flag. On the wire a SINEd payment is 5376 bytes:
+- `Payment` has a `sine` flag. On the wire a SINEd payment is 7334 bytes:
   the suite id, then the mark `S`, then the normal anchored layout.
 - It is signed under its own tag, `QOIN_SINE_V1`, so a SINE can't be turned
   into a normal payment or back without breaking the signature.
@@ -103,11 +103,11 @@ minutes after the sender last synced.
   OM-REHEARSAL). The OM anchor and QOIN mainnet refuse to sign or accept
   them until a mainnet decision is made.
 - New network ids, because the rules changed: QTST v6
-  (`.../spend-window-3/sine-window-288`) and OM-REHEARSAL v2
-  (`QOIN/OM-REHEARSAL/v2/zero-value/sine-window-288`). Old QTST v5 and
+  (`.../spend-window-3/sine-window-288`) and OM-REHEARSAL v3
+  (`QOIN/OM-REHEARSAL/v3-fair-launch/zero-value/sine-window-288`). Old QTST v5 and
   rehearsal v1 data won't load on the new nodes.
 - Wallet CLI: `qoinlocker sine PORT WALLET INPUT LOCK ATOMS FEE OUT` asks the
-  node for the tip, signs a SINEd payment and writes the 5376-byte file.
+  node for the tip, signs a SINEd payment and writes the 7334-byte file.
 - Test: `qtst_tests::sine_window` checks the round trip, kind flipping,
   network refusal, the 3-block normal expiry, the last valid SINE block, the
   first expired one, and that a SINE spends a coin only once.
@@ -144,7 +144,7 @@ once queue behind each other.
 | Phase | What | Gate to move on |
 |---|---|---|
 | 0 | This spec; 288-block SINE window built with held confirmation; owner still picks the offline cap | Cap written here |
-| 1 | Audio modem test page: two phones swap a dummy 5375-byte frame; measure speed and error rate in a quiet room, a kitchen and outdoors | Reliable under 60 s in a normal room |
+| 1 | Audio modem test page: two phones swap a dummy 7333-byte frame; measure speed and error rate in a quiet room, a kitchen and outdoors | Reliable under 60 s in a normal room |
 | 2 | Send on Android (Qoin.me has no send yet) on the zero-value test chain at test.finux.tech | A normal spend mined from a phone |
 | 3 | SINEing in Qoin.me behind a settings switch, off by default, test chain only | Two phones, airplane mode, SINE mined after reconnect; replay and forgery tests pass |
 | 4 | SINEing on by default on the test chain; tagline: "SINEing: send Qoins with sound. No signal needed." | No open security issues from phase 3 |
