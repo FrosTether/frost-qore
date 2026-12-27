@@ -36,7 +36,12 @@ public final class Smoke extends Instrumentation {
             if(found[0])return;
             Thread.sleep(200);
         }
-        throw new AssertionError("missing "+label);
+        StringBuilder seen=new StringBuilder();
+        runOnMainSync(()->{
+            ArrayList<View> all=new ArrayList<>();views(a.getWindow().getDecorView(),all);
+            for(View v:all)if(v instanceof TextView&&!(v instanceof EditText))seen.append(" | ").append(((TextView)v).getText());
+        });
+        throw new AssertionError("missing "+label+", focus "+a.hasWindowFocus()+", saw"+seen.substring(0,Math.min(500,seen.length())));
     }
     /** Types the PIN that emulator.sh set, once the system prompt has taken focus. */
     void confirm(Activity a)throws Exception{
