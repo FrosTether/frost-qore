@@ -120,12 +120,20 @@ public final class Smoke extends Instrumentation {
 
         // Optional account backup: one file, asked for by name, restores on its own.
         Uri account=document("smoke.qacct");
-        tap(a,"Back up to an account (optional)");
-        m=pick(Intent.ACTION_CREATE_DOCUMENT,account);
-        tap(a,"Choose where to save");
-        confirm(a);
-        waitFor(a,"Account backup saved and read back. To undo it, delete the .qacct file and empty that account's trash.");
-        removeMonitor(m);
+        for(int round=0;round<30;round++){
+            if(round>0){
+                account=document("smoke"+round+".qacct");
+                tap(a,"Unlock with this phone");
+                confirm(a);
+                waitFor(a,"QNA   /   LOCAL BIRTH RECORD");
+            }
+            tap(a,"Back up to an account (optional)");
+            m=pick(Intent.ACTION_CREATE_DOCUMENT,account);
+            tap(a,"Choose where to save");
+            confirm(a);
+            waitFor(a,"Account backup saved and read back. To undo it, delete the .qacct file and empty that account's trash.");
+            removeMonitor(m);
+        }
         if(!new File(dir,"genesis.qme").delete())throw new AssertionError("wallet file");
         new PhoneKey(getTargetContext(),dir).forget();
         runOnMainSync(()->((MainActivity)a).home(""));
