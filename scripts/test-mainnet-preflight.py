@@ -28,7 +28,7 @@ class Preflight(unittest.TestCase):
         result = preflight.audit(self.root)
         self.assertEqual(result['max_issued_atoms'], 3_300_000_008_241_991)
         self.assertEqual(result['activation'], 'BLOCKED')
-        self.assertTrue(any('512' in x for x in result['blockers']))
+        self.assertFalse(any('entry limit' in x for x in result['blockers']))
 
     def test_changed_reward_rejected(self):
         file = self.root / FILES[0]

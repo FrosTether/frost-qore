@@ -16,11 +16,13 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod index;
+use index::Index;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-const LIMIT: usize = 512;
 struct Entry {
     block: Block,
-    state: State,
+    /// Dropped for old blocks; see `Index::keep`.
+    state: Option<State>,
     tape: Hash,
 }
 struct Round {
@@ -41,6 +43,7 @@ struct Chain {
     initial: State,
     tip: Hash,
     entries: BTreeMap<Hash, Entry>,
+    index: Index,
     worker: Worker,
 }
 fn now() -> R<u64> {
@@ -122,15 +125,12 @@ impl Chain {
     fn state(&self) -> &State {
         self.entries
             .get(&self.tip)
-            .map_or(&self.initial, |e| &e.state)
+            .map_or(&self.initial, |e| e.state.as_ref().expect("the tip keeps its state"))
     }
     fn ingest(&mut self, b: Block, persist: bool) -> R<String> {
         self.ingest_at(b, persist, now()?)
     }
     fn ingest_at(&mut self, b: Block, persist: bool, clock: u64) -> R<String> {
-        if self.entries.len() >= LIMIT {
-            return Err("bounded development run full".into());
-        }
         let id = b.h.block_id();
         if self.entries.contains_key(&id) {
             return Err("duplicate block".into());
@@ -148,9 +148,15 @@ impl Chain {
                 .entries
                 .get(&b.h.prev_block_id)
                 .ok_or("unknown parent")?;
-            (&e.state, e.tape)
+            let state = e.state.as_ref().ok_or("this branch leaves the chain too far back; add it from a configured peer")?;
+            (state, e.tape)
         };
-        let state = parent.verify(&b, &mut self.worker)?;
+        // Verified by an earlier run of this node, byte for byte.
+        let known = if persist { None } else { self.index.known(&id, &b) };
+        let state = match known {
+            Some(_) => parent.replay(&b)?,
+            None => parent.verify(&b, &mut self.worker)?,
+        };
         if self.initial.net == qtst() && !self.receipts.as_os_str().is_empty() {
             if persist {
                 self.record_time(&id, &b.h.prev_block_id, clock, persist)?;
@@ -158,7 +164,7 @@ impl Chain {
                 self.reload_time(&id, &b.h.prev_block_id, b.h.timestamp)?;
             }
         }
-        let (_, tape) = record(&b.wave_seed(), &prev);
+        let tape = known.unwrap_or_else(|| record(&b.wave_seed(), &prev).1);
         let label = format!("{:06}-{}.blk", b.h.height, hex::encode(id));
         if persist {
             let tmp = self
@@ -169,6 +175,9 @@ impl Chain {
             f.sync_all()?;
             fs::rename(tmp, self.dir.join(label))?;
             File::open(&self.dir)?.sync_all()?;
+        }
+        if known.is_none() && !self.dir.as_os_str().is_empty() {
+            self.index.note(&self.dir, &id, &b, &tape)?;
         }
 
         let wins = state.chainwork > self.state().chainwork
@@ -199,21 +208,73 @@ impl Chain {
             id,
             Entry {
                 block: b,
-                state,
+                state: Some(state),
                 tape,
             },
         );
+        self.keep_state(id);
+        if wins {
+            self.follow_tip();
+        }
         Ok(line)
     }
+    /// Remember that `id` has its state in memory, and drop the oldest others.
+    fn keep_state(&mut self, id: Hash) {
+        self.index.kept.push_back(id);
+        while self.index.kept.len() > self.index.keep {
+            let old = self.index.kept.pop_front().expect("not empty");
+            if old == self.tip {
+                self.index.kept.push_back(old);
+            } else if let Some(e) = self.entries.get_mut(&old) {
+                e.state = None;
+            }
+        }
+    }
+    /// Bring the by-height list in line with a new tip.
+    fn follow_tip(&mut self) {
+        let (mut path, mut id) = (Vec::new(), self.tip);
+        while let Some(e) = self.entries.get(&id) {
+            let height = e.block.h.height as usize;
+            if self.index.best.get(height) == Some(&id) {
+                break;
+            }
+            path.push(id);
+            id = e.block.h.prev_block_id;
+        }
+        self.index.best.truncate(self.entries.get(&id).map_or(0, |e| e.block.h.height as usize + 1));
+        self.index.best.extend(path.into_iter().rev());
+    }
+    /// Work out an old block's state again from the last one still in memory, or
+    /// from the start. These blocks were verified when they were added.
+    fn restore(&mut self, id: Hash) -> R<()> {
+        let (mut path, mut at) = (Vec::new(), id);
+        let mut state = loop {
+            match self.entries.get(&at) {
+                None if at == self.initial.net => break self.initial.clone(),
+                None => return Err("unknown parent".into()),
+                Some(Entry { state: Some(s), .. }) => break s.clone(),
+                Some(e) => {
+                    path.push(at);
+                    at = e.block.h.prev_block_id;
+                }
+            }
+        };
+        if path.is_empty() {
+            return Ok(());
+        }
+        for step in path.iter().rev() {
+            state = state.replay(&self.entries[step].block)?;
+        }
+        self.entries.get_mut(&id).expect("found above").state = Some(state);
+        self.keep_state(id);
+        Ok(())
+    }
     fn at(&self, height: u64) -> R<&Entry> {
-        let mut e = self.entries.get(&self.tip).ok_or("empty")?;
-        while height < e.block.h.height {
-            e = self.entries.get(&e.block.h.prev_block_id).ok_or("parent")?;
+        if self.index.best.is_empty() {
+            return Err("empty".into());
         }
-        if height != e.block.h.height {
-            return Err("unknown height".into());
-        }
-        Ok(e)
+        let id = usize::try_from(height).ok().and_then(|h| self.index.best.get(h)).ok_or("unknown height")?;
+        self.entries.get(id).ok_or_else(|| "parent".into())
     }
     fn request(&mut self, line: &str) -> R<String> {
         let s = self.state();
@@ -344,11 +405,16 @@ impl Chain {
             }
             ["coins", owner] => {
                 let owner = parse_hash(owner)?;
+                let mut coins: Vec<_> = s.coins.iter().filter(|(_, c)| c.owner == owner).collect();
+                // A reply holds 64 KiB. Past that, list what is most useful to
+                // spend: unlocked coins first, largest first.
+                if coins.len() > MAX_COINS {
+                    coins.sort_by_key(|(_, c)| (c.unlock > s.next, std::cmp::Reverse(c.value)));
+                    coins.truncate(MAX_COINS);
+                }
                 let mut rows = String::from("UTXO");
-                for (id, c) in &s.coins {
-                    if c.owner == owner {
-                        rows.push_str(&format!("\n{} {} {}", hex::encode(id), c.value, c.unlock))
-                    }
+                for (id, c) in coins {
+                    rows.push_str(&format!("\n{} {} {}", hex::encode(id), c.value, c.unlock))
                 }
                 Ok(rows)
             }
@@ -382,9 +448,6 @@ impl Chain {
                     b.set_tone(if tone == qoin_consensus::NO_TONE { return Err("fair-launch templates name the winner's solfeggio (174..963 Hz)".into()) } else { tone })?;
                 } else if !rest.is_empty() {
                     return Err("only fair-launch chains record a solfeggio".into());
-                }
-                if s.next == 0 && qoin_consensus::genesis_network(s.net) {
-                    b.tune_genesis()?;
                 }
                 let bytes = hex::encode(b.bytes());
                 if strict {
@@ -446,10 +509,25 @@ impl Chain {
                 }
                 self.ingest(b, true)
             }
+            // From a peer this node chose to follow. The branch may leave our
+            // chain anywhere, so an old state is worked out again if needed.
+            ["follow", bytes] => {
+                let b = Block::parse(&hex::decode(bytes)?)?;
+                if s.net == qtst() {
+                    return Err("QTST does not follow peers".into());
+                }
+                if self.entries.contains_key(&b.h.prev_block_id) && !self.entries.contains_key(&b.h.block_id()) {
+                    self.restore(b.h.prev_block_id)?;
+                }
+                self.ingest(b, true)
+            }
             _ => Err("unknown command".into()),
         }
     }
 }
+/// Rows in one `coins` reply. The longest row is 107 bytes.
+const MAX_COINS: usize = 600;
+
 fn main() -> R<()> {
     let a: Vec<_> = env::args().collect();
     if a.len() >= 3 && a[1] == "--audit-shared" {
@@ -560,7 +638,7 @@ fn main() -> R<()> {
         dir,
         initial: State::new(net),
         tip: net,
-        entries: BTreeMap::new(),
+        entries: BTreeMap::new(), index: Index::default(),
         worker: Worker::default(),
     };
     let mut files = vec![];
@@ -570,7 +648,9 @@ fn main() -> R<()> {
             files.push(p)
         }
     }
-    files.sort();
+    // By height. Names gain a digit past a million blocks.
+    files.sort_by_key(|p: &PathBuf| (p.as_os_str().len(), p.clone()));
+    chain.index.load(&chain.dir)?;
     for p in files {
         if p.metadata()?.len() > qoin_consensus::MAX_BLOCK_BYTES as u64 {
             return Err("oversize block".into());
@@ -735,15 +815,18 @@ fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
         return pull_pool(peer, jobs);
     }
     let height: u64 = t[2].parse().map_err(|_| "bad status")?;
-    if height > LIMIT as u64 {
-        return Err("peer outside the bounded run".into());
-    }
-    for n in 0..height {
+    let mine: u64 = o[2].parse().map_err(|_| "bad status")?;
+    // Start where the two chains part instead of at the first block.
+    let start = qoin_p2p::fork_height(mine.min(height), |n| {
+        let get = format!("get {n}");
+        Ok(qoin_p2p::rpc(peer, &get)? == ask(jobs, get, false).ok_or("node busy")?)
+    })?;
+    for n in start..height {
         let block = qoin_p2p::rpc(peer, &format!("get {n}"))?;
         if block.len() > 2 * qoin_consensus::MAX_BLOCK_BYTES || !block.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("bad block from peer".into());
         }
-        let result = ask(jobs, format!("submit {block}"), false).ok_or("node busy")?;
+        let result = ask(jobs, format!("follow {block}"), false).ok_or("node busy")?;
         if let Some(e) = result.strip_prefix("ERR ") {
             if e != "duplicate block" {
                 return Err(format!("height {n}: {e}"));
@@ -776,7 +859,7 @@ fn shorter_harder_chain_wins() -> R<()> {
         receipts: PathBuf::new(),
         initial: State::new(qtst()),
         tip: qtst(),
-        entries: BTreeMap::new(),
+        entries: BTreeMap::new(), index: Index::default(),
         worker: Worker::default(),
     };
     let t = c.initial.timestamp;
@@ -798,7 +881,7 @@ fn shorter_harder_chain_wins() -> R<()> {
     assert_eq!((c.state().next, c.state().chainwork), (4, 20));
     for delta in [300, 600] {
         let mut b = c.entries[&parent]
-            .state
+            .state.as_ref().unwrap()
             .template([8; 32], None, t + delta)?;
         b.seal(
             [7; 32],
@@ -830,7 +913,7 @@ fn reward_spacing_and_restart() -> R<()> {
         receipts: d.clone(),
         initial: State::new(qtst()),
         tip: qtst(),
-        entries: BTreeMap::new(),
+        entries: BTreeMap::new(), index: Index::default(),
         worker: Worker::default(),
     };
     let mut c = fresh();
@@ -893,7 +976,7 @@ fn no_shortcut_for_first_reward() -> R<()> {
         receipts: PathBuf::new(),
         initial: State::new(qtst()),
         tip: qtst(),
-        entries: BTreeMap::new(),
+        entries: BTreeMap::new(), index: Index::default(),
         worker: Worker::default(),
     };
     let raw = c.request(&format!("template {} -", hex::encode([5u8; 32])))?;
@@ -945,7 +1028,7 @@ fn pool_snapshot_and_replay() -> R<()> {
     let mut chain = Chain {
         pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None, dir: PathBuf::new(),
         receipts: PathBuf::new(), initial: State::new(net), tip: net,
-        entries: BTreeMap::new(), worker: Worker::default(),
+        entries: BTreeMap::new(), index: Index::default(), worker: Worker::default(),
     };
     let mut proof = qoin_consensus::Share{owner:[2;32], nonce:0, tone: qoin_consensus::NO_TONE};
     while !proof.valid(net,0,chain.initial.bits()?,&mut chain.worker)? { proof.nonce+=1; }
@@ -973,7 +1056,7 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
     let node = || Chain {
         pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None, dir: PathBuf::new(),
         receipts: PathBuf::new(), initial: State::new(net), tip: net,
-        entries: BTreeMap::new(), worker: Worker::default(),
+        entries: BTreeMap::new(), index: Index::default(), worker: Worker::default(),
     };
     let (mut chain, mut peer) = (node(), node());
     assert!(chain.request("status")?.starts_with("OM-REHEARSAL "));
@@ -1045,7 +1128,7 @@ fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
     let chain = |receipts: &PathBuf| Chain {
         pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None, dir: blocks.clone(),
         receipts: receipts.clone(), initial: State::new(qtst()), tip: qtst(),
-        entries: BTreeMap::new(), worker: Worker::default(),
+        entries: BTreeMap::new(), index: Index::default(), worker: Worker::default(),
     };
     let mine = |c: &mut Chain, time: u64, clock: u64| -> R<Block> {
         let mut b = c.state().template([3; 32], None, time)?;
@@ -1061,6 +1144,7 @@ fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
     let issued = c.state().issued;
     let reload = |c: &mut Chain, clock: u64| -> R<()> {
         let mut files: Vec<_> = fs::read_dir(&blocks)?.map(|f| f.map(|f| f.path())).collect::<Result<_, _>>()?;
+        files.retain(|p| p.extension().is_some_and(|e| e == "blk"));
         files.sort();
         for p in files {
             c.ingest_at(Block::parse(&fs::read(p)?)?, false, clock)?;
@@ -1093,5 +1177,94 @@ fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
     let mut forged = chain(&new);
     assert!(reload(&mut forged, 1).is_err());
     fs::remove_dir_all(base)?;
+    Ok(())
+}
+
+/// Old states dropped from memory, a restart, and a peer's branch
+/// that leaves the chain before the oldest state in memory.
+#[test]
+fn long_chain_restart_and_deep_branch() -> R<()> {
+    let dir = env::temp_dir().join(format!("qdev-long-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
+    fs::create_dir(&dir)?;
+    let net = [9; 32];
+    let open = || Chain {
+        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None,
+        dir: dir.clone(), receipts: PathBuf::new(), initial: State::new(net), tip: net,
+        entries: BTreeMap::new(), index: { let mut i = Index::default(); i.keep = 8; i }, worker: Worker::default(),
+    };
+    let mine = |c: &mut Chain, from: &State, owner: u8| -> R<Block> {
+        let mut b = from.template([owner; 32], None, 1)?;
+        while !c.worker.valid(&b.h, &net)? {
+            b.h.nonce += 1;
+        }
+        Ok(b)
+    };
+    // QOIN_LONG_TEST=530 passes the old limit. In release that takes five minutes.
+    let long = env::var("QOIN_LONG_TEST").map_or(Ok(30), |n| n.parse::<u64>())?;
+    let mut c = open();
+    let mut early = None;
+    for n in 0..long {
+        let from = c.state().clone();
+        let b = mine(&mut c, &from, 1)?;
+        c.ingest(b, true)?;
+        if n == 4 {
+            early = Some(c.state().clone());
+        }
+    }
+    assert_eq!(c.state().next, long);
+    assert_eq!(c.entries.values().filter(|e| e.state.is_some()).count(), 8);
+    assert_eq!(c.at(3)?.block.h.height, 3);
+    assert!(c.at(long).is_err());
+
+    // Restart. The blocks were verified before, so no proof of work is needed.
+    let load = |c: &mut Chain| -> R<()> {
+        let mut files: Vec<_> = fs::read_dir(&dir)?.map(|f| f.map(|f| f.path())).collect::<Result<_, _>>()?;
+        files.retain(|p| p.extension().is_some_and(|e| e == "blk"));
+        files.sort();
+        c.index.load(&dir)?;
+        for p in files {
+            c.ingest(Block::parse(&fs::read(p)?)?, false)?;
+        }
+        Ok(())
+    };
+    let started = Instant::now();
+    let mut r = open();
+    load(&mut r)?;
+    println!("reloaded {long} blocks in {:?}", started.elapsed());
+    assert!(r.state() == c.state() && r.at(long - 1)?.tape == c.at(long - 1)?.tape);
+    // A changed file is not taken on trust, whatever the notes say.
+    let mut fake = c.at(long - 1)?.block.clone();
+    fake.h.nonce += 1;
+    while r.worker.valid(&fake.h, &net)? {
+        fake.h.nonce += 1;
+    }
+    let real = c.at(long - 1)?.block.h.block_id();
+    let notes = fs::read_to_string(dir.join("verified-1"))?;
+    fs::write(dir.join("verified-1"), notes.replace(&hex::encode(real), &hex::encode(fake.h.block_id())) + "\ncut sho")?;
+    let mut f = open();
+    f.index.load(&dir)?;
+    for n in 0..long - 1 {
+        f.ingest(c.at(n)?.block.clone(), false)?;
+    }
+    assert_eq!(f.ingest(fake, false).unwrap_err().to_string(), "invalid RandomX proof");
+
+    // A longer branch from height 5. A stranger can't start it; a peer we follow can.
+    let mut side = early.expect("mined");
+    for n in side.next..=long {
+        let b = mine(&mut r, &side, 2)?;
+        side = side.replay(&b)?;
+        let raw = hex::encode(b.bytes());
+        if n == 5 {
+            assert!(r.request(&format!("submit {raw}")).unwrap_err().to_string().contains("too far back"));
+        }
+        r.request(&format!("follow {raw}"))?;
+    }
+    assert!(*r.state() == side && r.state().next == long + 1);
+    assert_eq!((r.at(4)?.block.miner, r.at(5)?.block.miner, r.at(long)?.block.miner), ([1; 32], [2; 32], [2; 32]));
+    // And the restart after a reorganisation lands on the same tip.
+    let mut again = open();
+    load(&mut again)?;
+    assert!(again.tip == r.tip && again.index.best == r.index.best);
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

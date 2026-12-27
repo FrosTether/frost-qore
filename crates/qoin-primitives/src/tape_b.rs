@@ -28,9 +28,31 @@ pub fn phase_increment_48k(f_nhz: u64) -> u32 {
     (num / 48_000_000_000_000u128) as u32
 }
 
+/// Tones a genesis charter may name: the nine solfeggio tones and 432 Hz.
+pub const CHARTER_HZ: [u64; 10] = [174, 285, 396, 417, 432, 528, 639, 741, 852, 963];
+
+/// Eight bytes that name a carrier outright, such as `TONE0432`.
+fn tone_mark(hz: u64) -> [u8; 8] {
+    format!("TONE{hz:04}").into_bytes().try_into().expect("four-digit tone")
+}
+/// Make a wave seed play `hz`, one of CHARTER_HZ. Used by a charter chain's
+/// first block only. The other 24 bytes still come from the block.
+pub fn name_tone(seed: &mut Hash, hz: u64) {
+    seed[..8].copy_from_slice(&tone_mark(hz));
+}
+/// The carrier a seed plays: the tone it names, otherwise one of the nine. A
+/// hash names a tone by accident about once in 2^61 seeds.
+pub fn carrier_hz(seed: &Hash) -> u64 {
+    if seed.starts_with(b"TONE") {
+        if let Some(&hz) = CHARTER_HZ.iter().find(|&&hz| seed[..8] == tone_mark(hz)) {
+            return hz;
+        }
+    }
+    SOLFEGGIO_HZ[(u64::from_le_bytes(seed[0..8].try_into().unwrap()) % 9) as usize]
+}
+
 pub fn derive_params(block_id: &[u8; 32]) -> TapeBParams {
-    let s_idx = (u64::from_le_bytes(block_id[0..8].try_into().unwrap()) % 9) as usize;
-    let f_l_nhz = SOLFEGGIO_HZ[s_idx] * 1_000_000_000;
+    let f_l_nhz = carrier_hz(block_id) * 1_000_000_000;
     let f_r_nhz = f_l_nhz + EXP_OFFSETS_NHZ[0];
     let phase0_l = u32::from_le_bytes(block_id[16..20].try_into().unwrap());
     let phase0_r = u32::from_le_bytes(block_id[20..24].try_into().unwrap());

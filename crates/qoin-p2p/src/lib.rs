@@ -97,6 +97,43 @@ pub fn rpc(target: impl Target, cmd: &str) -> std::result::Result<String, String
         None => Ok(r),
     }
 }
+/// Height of the first block where two chains differ, given the shorter one's
+/// length. Each block names its parent, so equal blocks have equal histories
+/// and halving finds it in a few requests.
+pub fn fork_height(
+    len: u64,
+    mut same: impl FnMut(u64) -> std::result::Result<bool, String>,
+) -> std::result::Result<u64, String> {
+    let (mut low, mut high) = (0, len);
+    // Usually one chain just extends the other.
+    if len > 0 && same(len - 1)? {
+        return Ok(len);
+    }
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if same(mid)? {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    Ok(low)
+}
+#[test]
+fn finds_the_fork() {
+    for len in 0..40u64 {
+        for fork in 0..=len {
+            let mut asked = 0;
+            let got = fork_height(len, |n| {
+                asked += 1;
+                Ok(n < fork)
+            });
+            assert_eq!(got, Ok(fork));
+            assert!(asked <= 7);
+        }
+    }
+    assert!(fork_height(3, |_| Err("gone".into())).is_err());
+}
 #[test]
 fn malformed() {
     let mut v = vec![];

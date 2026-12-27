@@ -4,12 +4,12 @@
 //! block 0 names as its parent, so the first block, its WAV and every later
 //! signature commit to every byte of it. A process loads at most one charter.
 //! Zero value only: a chain with value needs its own reviewed network.
-use crate::{hash, tape_b::SOLFEGGIO_HZ, Hash};
+use crate::{hash, tape_b::CHARTER_HZ, Hash};
 use std::sync::OnceLock;
 
 pub const FIRST_LINE: &str = "QOIN TEST GENESIS CHARTER 1";
 /// The rules a charter chain runs. Change this label with any rule change.
-const RULES: &[u8] = b"fair-launch-v3/sine-window-288/frostsync40/genesis-tone-1";
+const RULES: &[u8] = b"fair-launch-v3/sine-window-288/frostsync40/genesis-tone-2";
 pub const MAX_BYTES: usize = 2048;
 pub const MAX_INVITE_KEYS: usize = 9;
 
@@ -17,8 +17,8 @@ pub const MAX_INVITE_KEYS: usize = 9;
 pub struct Charter {
     pub network: Hash,
     pub name: String,
-    /// Index into SOLFEGGIO_HZ that block 0's carrier must land on.
-    pub tone: u8,
+    /// The carrier block 0 plays, in Hz: one of CHARTER_HZ.
+    pub tone: u64,
     /// Earliest timestamp of block 0, in Unix seconds.
     pub not_before: u64,
     /// Signatures an invite needs. Zero means no invite authority was named.
@@ -27,7 +27,7 @@ pub struct Charter {
     pub invite_keys: Vec<Hash>,
 }
 
-/// The carrier index (0..=8) the tape layout derives from a wave seed.
+/// The solfeggio index (0..=8) an invite's seed lands on.
 pub fn carrier(seed: &Hash) -> u8 {
     (u64::from_le_bytes(seed[..8].try_into().unwrap()) % 9) as u8
 }
@@ -52,8 +52,8 @@ impl Charter {
             return Err("charter name: 1-32 letters, digits or hyphens");
         }
         let tone = field("tone")?;
-        let tone = SOLFEGGIO_HZ.iter().position(|hz| hz.to_string() == tone)
-            .ok_or("charter tone must be one of the nine solfeggio tones in Hz")? as u8;
+        let tone = CHARTER_HZ.into_iter().find(|hz| hz.to_string() == tone)
+            .ok_or("charter tone must be 432 or one of the nine solfeggio tones, in Hz")?;
         let not_before = number(field("not-before")?)?;
         let invite_threshold = u8::try_from(number(field("invite-threshold")?)?).map_err(|_| "invite threshold")?;
         let mut invite_keys = Vec::new();
@@ -81,7 +81,7 @@ impl Charter {
         })
     }
     pub fn tone_hz(&self) -> u64 {
-        SOLFEGGIO_HZ[usize::from(self.tone)]
+        self.tone
     }
 }
 
@@ -120,8 +120,9 @@ mod tests {
     fn one_spelling_and_every_byte_counts() {
         let good = text("528", "2", &[1, 2, 3]);
         let c = Charter::parse(good.as_bytes()).unwrap();
-        assert_eq!((c.tone, c.tone_hz(), c.invite_threshold, c.invite_keys.len()), (4, 528, 2, 3));
+        assert_eq!((c.tone, c.tone_hz(), c.invite_threshold, c.invite_keys.len()), (528, 528, 2, 3));
         assert!(Charter::parse(text("963", "0", &[]).as_bytes()).is_ok());
+        assert_eq!(Charter::parse(text("432", "0", &[]).as_bytes()).unwrap().tone_hz(), 432);
         let ids: std::collections::BTreeSet<_> = [
             good.clone(),
             text("417", "2", &[1, 2, 3]),
@@ -151,7 +152,27 @@ mod tests {
         }
     }
     #[test]
+    fn a_seed_can_name_its_tone() {
+        use crate::tape_b::{derive_params, name_tone, TrackWave};
+        let plain = hash(&[b"seed"]);
+        for hz in CHARTER_HZ {
+            let mut seed = plain;
+            name_tone(&mut seed, hz);
+            let p = derive_params(&seed);
+            assert_eq!((p.f_l_nhz, p.f_r_nhz), (hz * 1_000_000_000, (hz + 4) * 1_000_000_000));
+            assert_eq!(p.phase0_l, derive_params(&plain).phase0_l);
+            // The 40 Hz sync at both ends is the same on every tape.
+            assert_eq!(TrackWave::new(&seed).frequencies(3), (40_000_000_000, 40_000_000_000));
+            assert_eq!(TrackWave::new(&seed).frequencies(4).0, hz * 1_000_000_000);
+        }
+        // Anything but an allowed tone is an ordinary seed.
+        let mut other = plain;
+        other[..8].copy_from_slice(b"TONE0440");
+        assert_eq!(derive_params(&other).f_l_nhz / 1_000_000_000, crate::tape_b::SOLFEGGIO_HZ[usize::from(carrier(&other))]);
+    }
+    #[test]
     fn carrier_matches_the_tape_layout() {
+        use crate::tape_b::SOLFEGGIO_HZ;
         for n in 0..=255u8 {
             let seed = hash(&[&[n]]);
             assert_eq!(crate::tape_b::derive_params(&seed).f_l_nhz, SOLFEGGIO_HZ[usize::from(carrier(&seed))] * 1_000_000_000);

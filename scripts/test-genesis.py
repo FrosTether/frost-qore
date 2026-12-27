@@ -58,7 +58,7 @@ def wait(what, seconds, check):
 
 def main():
     keep = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
-    hz = sys.argv[2] if len(sys.argv) > 2 else "528"
+    hz = sys.argv[2] if len(sys.argv) > 2 else "432"
     with tempfile.TemporaryDirectory() as tmp:
         tmp, procs = Path(tmp), []
         try:
@@ -69,7 +69,7 @@ def main():
             other = tmp / "other.txt"
             run("qoin-genesis", "charter", other, "throwaway-test", hz, int(time.time()), 1, *keys)
             assert gw.network(charter.read_bytes()).hex() == net
-            env = dict(QOIN_CHARTER=str(charter), QOIN_TONE=hz)
+            env = dict(QOIN_CHARTER=str(charter), QOIN_TONE="528")
             public = free_port()
             a, port = node(tmp / "A", charter, QOIN_PUBLIC_ADDR=f"127.0.0.1:{public}")
             procs.append(a)
@@ -111,6 +111,7 @@ def main():
             a, port = node(tmp / "A", charter)
             procs.append(a)
             assert rpc(port, "status") == before and rpc(port, "get 0") == block0
+            assert len((tmp / "A/GENESIS-TEST" / net / "verified-1").read_text().split("\n")) == 3
 
             # A later invite-only fork: two of the three genesis keys let someone in.
             fork = run("qoin-genesis", "fork", charter, 2, before.split()[3])
