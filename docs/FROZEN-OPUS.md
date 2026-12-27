@@ -34,7 +34,7 @@ A payment with one input and one recipient is 1,260 bytes. The same on QOIN with
 
 ## Chain
 
-RandomX v2 (Wownero's family of proof of work) through `qoin-pow` with its own seeds, 300-second ASERT, heaviest chain wins. Coins per block are exactly QOIN's locked schedule: 13.37013370 to start, a lower step every 596,364 blocks, 33,000,000.08241991 in all, no premine. The `frost-wownero` and `qoin-qore` repositories hold no emission code yet, so this one stands in for "the Wownero-forked qoin". Block rewards mature after 10 blocks.
+RandomX v2 (Wownero's family of proof of work) through `qoin-pow` with its own seeds, 300-second ASERT, heaviest chain wins. Coins per block match mQoin, the Wownero-like coin in `frost-wownero`, through the same `monetary::fair` code as OM-REHEARSAL: 31.33703149 to start, a little less every block, half after about 596,088 blocks (5 years 8 months), then a tail of 0.61803398 until the 33,000,000.08241991 cap. No premine. mQoin's own proposal starts at 31.33700000 and leaves the cap open; OM-REHEARSAL's version settled both. Block rewards mature after 10 blocks.
 
 ### The tape
 

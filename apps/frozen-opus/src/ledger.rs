@@ -22,8 +22,9 @@ use qoin_primitives::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const ATOMS: u64 = 100_000_000;
-/// The same coins per block, and the same cap, as QOIN's locked schedule.
-pub const CAP: u64 = monetary::mainnet::MAX_SUPPLY_ATOMS;
+/// Coins per block follow the Wownero-like mQoin curve that OM-REHEARSAL also
+/// uses (`monetary::fair`), up to the cap all of them share.
+pub const CAP: u64 = monetary::MAX_SUPPLY_ATOMS;
 /// Shares a block can carry, and Icelinker checks. More would slow down new
 /// nodes, who test every one.
 pub const MAX_PROOFS: usize = 8;
@@ -42,7 +43,7 @@ const EASIEST: Hash = {
 };
 
 pub fn network() -> Hash {
-    hash(&[b"FROZEN-OPUS/OPUS-REHEARSAL/v3/zero-value/300/172800/qoin-schedule/80-20/tape-b/lmots-w8/ml-dsa-87-miners/stark-pool"])
+    hash(&[b"FROZEN-OPUS/OPUS-REHEARSAL/v3/zero-value/300/172800/mqoin-curve/80-20/tape-b/lmots-w8/ml-dsa-87-miners/stark-pool"])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -378,7 +379,7 @@ impl State {
         self.issued
     }
     pub fn reward(&self) -> u64 {
-        monetary::mainnet::block_subsidy_atoms(self.height.map_or(0, |h| h + 1))
+        monetary::fair::subsidy_atoms(self.height.map_or(0, |h| h + 1), self.issued)
     }
     /// The block that holds this note.
     pub fn noted(&self, note: &Hash) -> Option<u64> {
@@ -850,7 +851,7 @@ mod tests {
     fn pay_rotate_and_follow() {
         let mut l = funded();
         let start = l.state.info(&key(1).lock()).atoms;
-        assert!(start > 1_337_013_370 && l.state.info(&key(1).lock()).immature == 0);
+        assert!(start > 3_133_703_149 && l.state.info(&key(1).lock()).immature == 0);
         let tx = pay(
             vec![key(1)],
             vec![Out {
@@ -1062,8 +1063,14 @@ mod tests {
         let b1 = mine(&mut l, [1; 32], 300);
         assert_eq!((b1.shares.len(), b1.checks.len()), (1, 0));
         // Block weight 64, share weight 16, over two blocks: 128 to 16.
-        let (got, total) = (|n: u8| l.state.info(&[n; 32]).immature, 1_337_013_370u64);
-        assert_eq!(got(2), (total - total / 5).div_ceil(9));
+        let (got, total) = (
+            |n: u8| l.state.info(&[n; 32]).immature,
+            |h| monetary::fair::curve_atoms(h),
+        );
+        assert_eq!(total(0), 3_133_703_149);
+        // Splitting whole atoms can move one either way.
+        let near = |a: u64, b: u64| a.abs_diff(b) <= 1;
+        assert!(near(got(2), total(1) * 4 / 5 / 9));
         assert_eq!(l.state.noted(&[77; 32]), None);
         let b2 = l.template([1; 32], me(), 1_900_000_000);
         assert_eq!((b2.shares.len(), b2.checks.len()), (0, 2));
@@ -1089,14 +1096,16 @@ mod tests {
 
         mine(&mut l, [1; 32], 300);
         let got = |n: u8| l.state.info(&[n; 32]).immature;
-        assert_eq!(got(5) + got(6), total / 5);
-        assert_eq!(got(5), total / 10);
+        assert_eq!(got(5) + got(6), total(2) / 5);
+        assert!(near(got(5), total(2) / 10));
         assert_eq!(l.state.noted(&[77; 32]), Some(2));
         assert_eq!(l.state.noted(&[0; 32]), None);
         // The window keeps paying them, and the next block can't replay them.
         let b3 = mine(&mut l, [1; 32], 300);
         assert!(b3.checks.is_empty());
-        assert_eq!(l.state.info(&[5; 32]).immature, 2 * (total / 10));
+        let got = |n: u8| l.state.info(&[n; 32]).immature;
+        let both = got(5) + got(6);
+        assert_eq!(both, total(2) / 5 + total(3) / 5);
         let late = Proof::Check(solve(&l, &mut pow, zero, c(5, 0)));
         assert!(
             !l.prove(zero, late, &mut pow).unwrap(),
