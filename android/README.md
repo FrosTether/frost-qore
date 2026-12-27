@@ -17,7 +17,7 @@ Create with this phone makes a random 256-bit wallet password. Nobody types or r
 - On the phone, sealed in phone.key by an AES-256-GCM key made in the Android Keystore (StrongBox when the phone has it). That key can't be exported, and every use needs a fresh check: a strong fingerprint or face if one is enrolled, otherwise the screen lock.
 - In the Recovery Key, a one-line .qkey text file: QMEKEY1, 64 hex digits and a 4-digit check. The save dialog asks for local storage only, so it doesn't land in the same cloud drive as the .qme backup.
 
-No server, Google account or Apple account takes part. This is not a synced passkey: those are normally restored through the account that syncs them, which would bring back the dependency this avoids.
+No server, Google account or Apple account takes part unless you choose the account backup below. This is not a synced passkey: those are normally restored through the account that syncs them, which would bring back the dependency this avoids.
 
 What happens when something is lost:
 
@@ -29,6 +29,12 @@ What happens when something is lost:
 | The phone and either file | The wallet is gone. Nobody can reset it |
 
 Anyone holding both files can open the wallet, so keep them apart. The app hides the wallet's address until both are saved. The .qme format is unchanged: the Recovery Key line is the wallet's password. A passphrase wallet can also turn on phone unlock, which seals the passphrase the same way.
+
+### Optional account backup
+
+Back up to an account is off unless the owner picks it, and only appears for a passwordless wallet once the Recovery Key and .qme backup are saved. It writes one .qacct file, holding both the Recovery Key and the encrypted wallet, to Google Drive or any storage app on the phone. Restore from Drive or device recognises it and needs nothing else.
+
+Sign-in happens inside the storage app through Android's document picker. Qoin.me has no OAuth client, gets no token and never learns which account was used. The cost is trust: whoever gets into that account, including its provider, can open the wallet. Use two-step sign-in, and keep the other two files in case the account is lost. To undo it, delete the file and empty the account's trash.
 
 ## Storage and tests
 

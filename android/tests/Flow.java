@@ -53,6 +53,26 @@ public final class Flow {
         }
         for(String bad:new String[]{"",line.substring(1),line.substring(0,76),line+line,line.toUpperCase()})deny(()->key(bad));
         deny(()->old.open(KeyFile.create()));
+
+        // The optional account backup restores with that one file.
+        byte[] all=KeyFile.bundle(secret,saved);
+        ok(all.length==KeyFile.BUNDLE&&KeyFile.isBundle(new ByteArrayInputStream(all)));
+        ok(!KeyFile.isBundle(new ByteArrayInputStream(saved))&&!KeyFile.isBundle(new ByteArrayInputStream(new byte[3])));
+        fresh.vault.delete();
+        byte[][] both=KeyFile.unbundle(new ByteArrayInputStream(all));
+        ok(Arrays.equals(ids,fresh.importOrVerify(new ByteArrayInputStream(both[1]),both[0],false)));
+        deny(()->Vault.read(new ByteArrayInputStream(all)));
+        deny(()->KeyFile.bundle(Vault.ascii("a chosen passphrase"),saved));
+        for(int n:new int[]{0,8,85,all.length-1,all.length+1})deny(()->KeyFile.unbundle(new ByteArrayInputStream(Arrays.copyOf(all,n))));
+        for(int i:new int[]{0,8,20,80,84}){
+            byte[] bad=all.clone();bad[i]^=1;
+            deny(()->KeyFile.unbundle(new ByteArrayInputStream(bad)));
+        }
+        fresh.vault.delete();
+        byte[] bad=all.clone();bad[all.length-1]^=1;
+        byte[][] torn=KeyFile.unbundle(new ByteArrayInputStream(bad));
+        deny(()->fresh.importOrVerify(new ByteArrayInputStream(torn[1]),torn[0],false));
+        ok(!fresh.vault.exists());
         old.vault.delete();fresh.vault.delete();one.delete();two.delete();
     }
     static byte[] key(String text)throws Exception{return KeyFile.read(new ByteArrayInputStream(text.getBytes("US-ASCII")));}

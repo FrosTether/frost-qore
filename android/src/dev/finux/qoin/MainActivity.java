@@ -26,7 +26,7 @@ public final class MainActivity extends Activity {
     private static final ExecutorService IO=Executors.newSingleThreadExecutor(r -> new Thread(null, r, "Frost-qore", 8388608L));
     private static final int SAVE_LOCAL=12,SAVE=13, IMPORT=14, CHECK=15;
     /** Modes that use the phone key, and the two Recovery Key file requests. */
-    private static final int PHONE_CREATE=20, PHONE_OPEN=21, PHONE_ENROLL=22, SAVE_KEY=23, PICK_KEY=24;
+    private static final int PHONE_CREATE=20, PHONE_OPEN=21, PHONE_ENROLL=22, SAVE_KEY=23, PICK_KEY=24, SAVE_ACCOUNT=25;
     /** Copies a wallet without a passphrase still needs before its address is shown. */
     private static final int NEED_KEY=1, NEED_BACKUP=2;
     private static final int FG=0xfff2f7fb, DIM=0xffafc3cf, CYAN=0xff47edfa, GOLD=0xffffc174, PANEL=0xff101b23;
@@ -245,12 +245,12 @@ public final class MainActivity extends Activity {
     }
     void picker(int op){
         try{
-            boolean save=op==SAVE||op==SAVE_LOCAL||op==SAVE_KEY;
+            boolean save=op==SAVE||op==SAVE_LOCAL||op==SAVE_KEY||op==SAVE_ACCOUNT;
             Intent i=new Intent(save?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);i.setType(save?"application/octet-stream":"*/*");
             // Keep the Recovery Key off cloud drives, where the backup may sit.
             if(op==SAVE_LOCAL||op==SAVE_KEY)i.putExtra(Intent.EXTRA_LOCAL_ONLY,true);
-            if(save)i.putExtra(Intent.EXTRA_TITLE,"FrostQoin-"+primary.substring(0,8)+(op==SAVE_KEY?".qkey":".qme"));
+            if(save)i.putExtra(Intent.EXTRA_TITLE,"FrostQoin-"+primary.substring(0,8)+(op==SAVE_KEY?".qkey":op==SAVE_ACCOUNT?".qacct":".qme"));
             startActivityForResult(i,op);
         }catch(Exception e){home("No compatible document picker was found.");}
     }
@@ -260,13 +260,30 @@ public final class MainActivity extends Activity {
         Uri u=data.getData();
         if(!"content".equals(u.getScheme())){home("Choose a document in Files or Drive.");return;}
         if(op==SAVE||op==SAVE_LOCAL)run(SAVE,u,null,null);
-        else if(op==SAVE_KEY)resumed=()->usePhone(SAVE_KEY,u,null);
+        else if(op==SAVE_KEY||op==SAVE_ACCOUNT)resumed=()->usePhone(op,u,null);
         else if(op==PICK_KEY){
             int mode=keyMode;Uri target=keyUri;keyMode=-1;keyUri=null;
             if(mode<0)home("Start again, then choose your Recovery Key file.");
             else run(mode,target,null,u);
         }
-        else if(op==CHECK||op==IMPORT)form(op,u);
+        else if(op==CHECK||op==IMPORT)resumed=()->inspect(op,u);
+    }
+    /** An account backup carries its own key. Anything else needs a passphrase or Recovery Key. */
+    void inspect(int op,Uri uri){
+        busy=true;int ticket=epoch;start();
+        title("Reading backup…");
+        IO.execute(()->{
+            boolean found=false;String problem=null;
+            try{found=KeyFile.isBundle(getContentResolver().openInputStream(uri));}
+            catch(Vault.Problem e){problem=e.getMessage();}
+            catch(Exception e){problem="Could not read that file. Try a local copy.";}
+            final boolean bundle=found;final String err=problem;
+            runOnUiThread(()->{
+                if(err!=null||ticket!=epoch||!active){failed(err!=null?err:"Locked.");return;}
+                busy=false;
+                if(bundle)run(op,uri,null,null);else form(op,uri);
+            });
+        });
     }
     int needs(){return getSharedPreferences("phone",MODE_PRIVATE).getInt("needs",0);}
     void needs(int value){getSharedPreferences("phone",MODE_PRIVATE).edit().putInt("needs",value).commit();}
@@ -292,7 +309,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(()->{
                 if(err!=null||ticket!=epoch||!active){wipe(secret);failed(err!=null?err:"Locked.");return;}
                 BiometricPrompt.Builder b=new BiometricPrompt.Builder(this).setTitle("Qoin.me")
-                    .setSubtitle(mode==PHONE_CREATE?"Create your wallet key":mode==PHONE_ENROLL?"Turn on phone unlock":mode==SAVE_KEY?"Save your Recovery Key":"Unlock your wallet");
+                    .setSubtitle(mode==PHONE_CREATE?"Create your wallet key":mode==PHONE_ENROLL?"Turn on phone unlock":mode==SAVE_KEY?"Save your Recovery Key":mode==SAVE_ACCOUNT?"Save an account backup":"Unlock your wallet");
                 if(method==KeyFile.BIOMETRIC)b.setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG)
                     .setNegativeButton("Cancel",getMainExecutor(),(d,w)->{wipe(secret);failed("Cancelled.");});
                 else b.setAllowedAuthenticators(Authenticators.DEVICE_CREDENTIAL);
@@ -309,7 +326,7 @@ public final class MainActivity extends Activity {
     static void wipe(byte[] b){if(b!=null)Arrays.fill(b,(byte)0);}
     void finishPhone(int mode,Uri uri,byte[] given,Cipher cipher,byte method,byte[] blob,int ticket){
         start();
-        title(mode==PHONE_CREATE?"Creating keys…":mode==SAVE_KEY?"Saving Recovery Key…":"Checking keys…");
+        title(mode==PHONE_CREATE?"Creating keys…":mode==SAVE_KEY?"Saving Recovery Key…":mode==SAVE_ACCOUNT?"Saving account backup…":"Checking keys…");
         note("Keep Qoin.me open. This may take a few seconds.");
         IO.execute(()->{
             String problem=null;String[] locks=null;byte[] secret=given;
@@ -325,6 +342,19 @@ public final class MainActivity extends Activity {
                 else{
                     secret=KeyFile.open(cipher,blob);
                     if(mode==PHONE_OPEN)locks=vault.open(secret);
+                    else if(mode==SAVE_ACCOUNT){
+                        byte[] all=KeyFile.bundle(secret,vault.load());
+                        try{
+                            try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){
+                                if(out==null)throw new IOException();
+                                out.write(all);out.flush();
+                            }
+                            byte[][] back=KeyFile.unbundle(getContentResolver().openInputStream(uri));
+                            boolean same=MessageDigest.isEqual(secret,back[0])&&MessageDigest.isEqual(vault.load(),back[1]);
+                            wipe(back[0]);
+                            if(!same)throw new IOException();
+                        }finally{wipe(all);}
+                    }
                     else{
                         if(!KeyFile.valid(secret))throw new Vault.Problem("This wallet uses your passphrase, so it has no Recovery Key.");
                         try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){
@@ -339,8 +369,10 @@ public final class MainActivity extends Activity {
                 }
             }catch(Vault.Problem e){problem=e.getMessage();}
             catch(OutOfMemoryError e){problem="F30 · Insufficient memory. Close other apps, then try again.";}
-            catch(Exception e){problem=mode==SAVE_KEY?"Could not confirm the saved Recovery Key. Save it again somewhere else.":"F43 · This phone's key could not be used. Try again, or use your Recovery Key or passphrase.";}
-            finally{wipe(secret);}
+            catch(Exception e){
+                android.util.Log.w("Qoin.me","phone key step "+mode,e);
+                problem=mode==SAVE_ACCOUNT?"Could not confirm the account backup. Check it in your account, then save it again.":mode==SAVE_KEY?"Could not confirm the saved Recovery Key. Save it again somewhere else.":"F43 · This phone's key could not be used. Try again, or use your Recovery Key or passphrase.";
+            }finally{wipe(secret);}
             final String err=problem;final String[] result=locks;
             runOnUiThread(()->{
                 busy=false;
@@ -348,6 +380,7 @@ public final class MainActivity extends Activity {
                 if(err!=null)home(err);
                 else if(ticket!=epoch||!active)home("Locked. Check the wallet before continuing.");
                 else if(mode==PHONE_ENROLL)home("Phone unlock is on.");
+                else if(mode==SAVE_ACCOUNT)home("Account backup saved and read back. To undo it, delete the .qacct file and empty that account's trash.");
                 else if(mode==SAVE_KEY)home(needs()==0?"Recovery Key saved and read back. Keep it apart from the .qme backup.":"Recovery Key saved and read back. Unlock again to save your backup.");
                 else details(result,mode==PHONE_CREATE?1:0);
             });
@@ -375,7 +408,11 @@ public final class MainActivity extends Activity {
                     needs(needs()&~NEED_BACKUP);
                 }else if(mode==1)locks=vault.create(pass);
                 else if(mode==0||mode==PHONE_ENROLL){locks=vault.open(pass);keep=mode==PHONE_ENROLL;}
-                else locks=vault.importOrVerify(getContentResolver().openInputStream(uri),pass,mode==CHECK);
+                else if(pass==null){
+                    byte[][] both=KeyFile.unbundle(getContentResolver().openInputStream(uri));
+                    pass=both[0];
+                    locks=vault.importOrVerify(new ByteArrayInputStream(both[1]),pass,mode==CHECK);
+                }else locks=vault.importOrVerify(getContentResolver().openInputStream(uri),pass,mode==CHECK);
             }catch(Vault.Problem e){
                 problem=e.getMessage();
             }catch(OutOfMemoryError e){
@@ -419,7 +456,10 @@ public final class MainActivity extends Activity {
         action("Back up to Google Drive",true,()->picker(SAVE));
         note("Choose Drive in the file picker. Check the upload in Drive, then verify your .qme file. Keep a second copy offline.");
         action("Save on this device",false,()->picker(SAVE_LOCAL));
-        if(phone.holdsRecoveryKey())action("Save Recovery Key",false,()->picker(SAVE_KEY));
+        if(phone.holdsRecoveryKey()){
+            action("Save Recovery Key",false,()->picker(SAVE_KEY));
+            action("Back up to an account (optional)",false,this::accountBackup);
+        }
         action("Verify a backup",false,()->picker(CHECK));
         tag("FIRST PAYOUT   /   PUBLIC LOCK");
         TextView lock=txt(primary,16,FG,9);lock.setTypeface(Typeface.MONOSPACE);
@@ -464,6 +504,17 @@ public final class MainActivity extends Activity {
         }else note("✓ Backup saved");
         note("The .qme backup is encrypted, so a cloud drive can't read it without the Recovery Key.");
         action("Lock wallet",false,()->home(""));
+    }
+    /** Off unless chosen. Sign-in happens in the storage app, so Qoin.me never sees the account. */
+    void accountBackup(){
+        String lock=primary;
+        start();primary=lock;timer();
+        title("Account backup");
+        note("This is optional. It saves one file to Google Drive or any other storage app on this phone. If you lose the phone, sign in to that account on a new one and pick the file. You won't need your other two files.");
+        txt("Anyone who gets into that account can open this wallet, and so can the company that runs it. Turn on two-step sign-in there first.",16,GOLD,14);
+        note("Your fingerprint or screen lock still opens the wallet on this phone. Keep your Recovery Key and .qme backup too, in case you lose the account.");
+        action("Choose where to save",true,()->picker(SAVE_ACCOUNT));
+        action("Not now",false,()->home(""));
     }
     void askNode(TextView shown){
         final SharedPreferences prefs=getSharedPreferences("node",MODE_PRIVATE);

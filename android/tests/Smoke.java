@@ -62,11 +62,16 @@ public final class Smoke extends Instrumentation {
         f.addCategory(Intent.CATEGORY_OPENABLE);f.addDataType("*/*");
         return addMonitor(f,new ActivityResult(Activity.RESULT_OK,new Intent().setData(document)),true);
     }
-    Uri document(String name){
+    Uri document(String name)throws Exception{
         ContentValues v=new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME,name);
         v.put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream");
-        return getTargetContext().getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
+        ContentResolver files=getTargetContext().getContentResolver();
+        Uri made=files.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
+        // A media scan drops entries that have no file yet. The real picker hands over an existing file.
+        files.openOutputStream(made,"w").close();
+        shell("content call --uri content://media --method scan_volume --arg external_primary");
+        return made;
     }
     void phoneKey(Activity a)throws Exception{
         File dir=getTargetContext().getNoBackupFilesDir();
@@ -117,6 +122,22 @@ public final class Smoke extends Instrumentation {
         tap(a,"Unlock with this phone");
         confirm(a);
         waitFor(a,"QNA   /   LOCAL BIRTH RECORD");
+
+        // Optional account backup: one file, asked for by name, restores on its own.
+        Uri account=document("smoke.qacct");
+        tap(a,"Back up to an account (optional)");
+        m=pick(Intent.ACTION_CREATE_DOCUMENT,account);
+        tap(a,"Choose where to save");
+        confirm(a);
+        waitFor(a,"Account backup saved and read back. To undo it, delete the .qacct file and empty that account's trash.");
+        removeMonitor(m);
+        if(!new File(dir,"genesis.qme").delete())throw new AssertionError("wallet file");
+        new PhoneKey(getTargetContext(),dir).forget();
+        runOnMainSync(()->((MainActivity)a).home(""));
+        m=pick(Intent.ACTION_OPEN_DOCUMENT,account);
+        tap(a,"Restore from Drive or device");
+        waitFor(a,"Wallet restored");
+        removeMonitor(m);
     }
     @Override public void onStart(){
         Bundle report=new Bundle();
