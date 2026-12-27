@@ -67,6 +67,42 @@ final class KeyFile {
         }finally{Arrays.fill(buf,(byte)0);}
     }
 
+    /**
+     * An optional account backup: the Recovery Key and the .qme wallet in one file, so
+     * whoever can read the file can open the wallet. Only made when the owner asks for it.
+     */
+    static final int BUNDLE=8+LINE+Vault.SIZE;
+    private static final byte[] ACCOUNT=Vault.ascii("QMEACC01");
+    static byte[] bundle(byte[] line,byte[] wallet)throws IOException,GeneralSecurityException{
+        if(!valid(line)||wallet.length!=Vault.SIZE)throw new Vault.Problem("This wallet can't make an account backup.");
+        byte[] out=Arrays.copyOf(ACCOUNT,BUNDLE);
+        System.arraycopy(line,0,out,8,LINE);
+        System.arraycopy(wallet,0,out,8+LINE,wallet.length);
+        return out;
+    }
+    static boolean isBundle(InputStream source)throws IOException{
+        if(source==null)throw new Vault.Problem("File provider returned no data. Try a local copy.");
+        try(DataInputStream in=new DataInputStream(source)){
+            byte[] head=new byte[8];in.readFully(head);
+            return Arrays.equals(head,ACCOUNT);
+        }catch(EOFException e){return false;}
+    }
+    /** Returns the Recovery Key, then the wallet file. */
+    static byte[][] unbundle(InputStream source)throws IOException,GeneralSecurityException{
+        if(source==null)throw new Vault.Problem("File provider returned no data. Try a local copy.");
+        byte[] all=new byte[BUNDLE];
+        try(DataInputStream in=new DataInputStream(new BufferedInputStream(source))){
+            in.readFully(all);
+            byte[] line=Arrays.copyOfRange(all,8,8+LINE);
+            if(in.read()!=-1||!Arrays.equals(ACCOUNT,Arrays.copyOf(all,8))||!valid(line)){
+                Arrays.fill(line,(byte)0);
+                throw new Vault.Problem("This account backup is damaged. Use your Recovery Key and .qme backup.");
+            }
+            return new byte[][]{line,Arrays.copyOfRange(all,8+LINE,BUNDLE)};
+        }catch(EOFException e){throw new Vault.Problem("Incomplete account backup. Check that it finished uploading.");}
+        finally{Arrays.fill(all,(byte)0);}
+    }
+
     /** Header: magic, how it unlocks, and whether the secret is a Recovery Key. */
     private static byte[] header(byte auth,boolean recovery){
         byte[] h=Arrays.copyOf(MAGIC,HEAD);
