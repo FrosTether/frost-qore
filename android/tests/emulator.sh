@@ -49,7 +49,10 @@ for i in {1..120}; do
     sleep 2
 done
 adb shell input keyevent 82
+# The phone key needs a screen lock. Smoke types this PIN.
+adb shell svc power stayon true
+adb shell locksettings set-pin 1337
 adb install out/QoinMe.apk
-timeout 200 adb shell am instrument -w dev.finux.qoin.genesis/dev.finux.qoin.Smoke | tee "$RUNNER_TEMP/smoke.log"
+timeout 400 adb shell am instrument -w dev.finux.qoin.genesis/dev.finux.qoin.Smoke | tee "$RUNNER_TEMP/smoke.log"
 grep -q FROST_QNA_PASS "$RUNNER_TEMP/smoke.log"
 bash tests/weaver.sh
