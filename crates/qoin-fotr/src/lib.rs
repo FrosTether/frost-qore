@@ -35,6 +35,55 @@ const PUB: usize = EK + 32;
 const MAGIC: &[u8; 4] = b"FOT2";
 const MAX_FRAME: usize = 1 << 20;
 const PAD: usize = 256;
+
+/// Candidate format discriminator only. A prefix does not authenticate a peer,
+/// authorize a downgrade, or turn one codec into another. In particular,
+/// RIFF/WAVE and Ogg/FLAC carriers require their own explicit decoders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireProfile {
+    Fotr2Session,
+    FrozenLsg1,
+    FrozenIce1,
+    Fotr1KeyContainer,
+    Unknown,
+}
+
+impl WireProfile {
+    /// Stable cross-stack label; not an authenticated negotiation value.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Fotr2Session => "fotr2-session",
+            Self::FrozenLsg1 => "frozen-lsg1",
+            Self::FrozenIce1 => "frozen-ice1",
+            Self::Fotr1KeyContainer => "fotr1-key-container",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+pub fn identify_wire_profile(bytes: &[u8]) -> WireProfile {
+    if bytes.starts_with(b"FOT2") {
+        WireProfile::Fotr2Session
+    } else if bytes.starts_with(b"LSG1") {
+        WireProfile::FrozenLsg1
+    } else if bytes.starts_with(b"ICE\x01\x01") {
+        WireProfile::FrozenIce1
+    } else if bytes.starts_with(b"FOTR\x01\x01\x01") {
+        WireProfile::Fotr1KeyContainer
+    } else {
+        WireProfile::Unknown
+    }
+}
+
+// The existing seal() limit did not account for maximum ratchet/reveal
+// overhead plus padding. Preflight a conservative payload bound BEFORE
+// changing any ratchet state, so the framed packet fits the receiver cap.
+const MAX_RATCHET_HEADER: usize = 4 + EK + 32 + CT;
+const MAX_REVEAL_HEADER: usize = 255 * 32;
+const FRAME_OVERHEAD: usize = 4 + 4 + 1 + 1 + 32;
+const MAX_PLAIN: usize =
+    ((MAX_FRAME - FRAME_OVERHEAD - MAX_RATCHET_HEADER - MAX_REVEAL_HEADER) / PAD) * PAD - 4;
+
 type R<T> = Result<T, &'static str>;
 type Key = Zeroizing<[u8; 32]>;
 
@@ -168,6 +217,9 @@ pub struct Session {
 }
 
 fn frame_write(mut w: impl Write, b: &[u8]) -> std::io::Result<()> {
+    if b.is_empty() || b.len() > MAX_FRAME {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
     w.write_all(MAGIC)?;
     w.write_all(&(b.len() as u32).to_be_bytes())?;
     w.write_all(b)?;
@@ -177,7 +229,7 @@ fn frame_read(mut r: impl Read) -> std::io::Result<Vec<u8>> {
     let mut head = [0; 8];
     r.read_exact(&mut head)?;
     let n = u32::from_be_bytes(head[4..].try_into().unwrap()) as usize;
-    if &head[..4] != MAGIC || n == 0 || n > MAX_FRAME {
+    if identify_wire_profile(&head) != WireProfile::Fotr2Session || n == 0 || n > MAX_FRAME {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let mut b = vec![0; n];
@@ -211,7 +263,7 @@ impl Session {
 
     /// Seal one message. Ratchets first if the peer spoke since our last message.
     pub fn seal(&mut self, plain: &[u8]) -> R<Vec<u8>> {
-        if plain.len() > MAX_FRAME - 8192 {
+        if plain.len() > MAX_PLAIN {
             return Err("message too long");
         }
         let mut head = self.sent.to_be_bytes().to_vec();
@@ -251,11 +303,11 @@ impl Session {
     /// Open the next message in order. Returns the plaintext.
     pub fn open(&mut self, frame: &[u8]) -> R<Vec<u8>> {
         let bad = "bad fOTR message";
-        if frame.len() < 4 + 6 + 32 {
+        if !(4 + 6 + 32..=MAX_FRAME).contains(&frame.len()) {
             return Err(bad);
         }
         let hl = u32::from_be_bytes(frame[..4].try_into().unwrap()) as usize;
-        if frame.len() < 4 + hl + 32 || hl < 6 {
+        if hl > frame.len() - 4 - 32 || hl < 6 {
             return Err(bad);
         }
         let (head, rest) = frame[4..].split_at(hl);
