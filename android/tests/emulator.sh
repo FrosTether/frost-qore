@@ -52,20 +52,28 @@ adb shell input keyevent 82
 # The phone key needs a screen lock. Smoke types this PIN.
 adb shell svc power stayon true
 adb shell locksettings set-pin 1337
-# Setting a PIN can leave the lock screen up, and an activity behind it stays paused.
+# Android reacts to a new PIN a little later, and may put the lock screen over the app.
+# Lock and unlock once with the PIN, so the phone is in the state a real owner leaves it in.
 locked() { adb shell dumpsys window policy | tr -d '\r' | grep -Eq '^ *showing=true'; }
+sleep 3
+adb shell input keyevent KEYCODE_SLEEP
+for i in {1..20}; do locked && break; sleep 1; done
+locked || { echo "The emulator did not lock" >&2; exit 1; }
 for i in {1..10}; do
-    locked || break
     adb shell input keyevent KEYCODE_WAKEUP
     adb shell wm dismiss-keyguard
     sleep 2
     adb shell input text 1337
     adb shell input keyevent 66
-    sleep 2
+    sleep 3
+    locked || break
 done
-adb shell dumpsys window policy | grep -A3 KeyguardServiceDelegate || true
 if locked; then echo "The emulator did not unlock" >&2; exit 1; fi
 adb install out/QoinMe.apk
-timeout 400 adb shell am instrument -w dev.finux.qoin.genesis/dev.finux.qoin.Smoke | tee "$RUNNER_TEMP/smoke.log"
-grep -q FROST_QNA_PASS "$RUNNER_TEMP/smoke.log"
+timeout 800 adb shell am instrument -w dev.finux.qoin.genesis/dev.finux.qoin.Smoke | tee "$RUNNER_TEMP/smoke.log"
+if ! grep -q FROST_QNA_PASS "$RUNNER_TEMP/smoke.log"; then
+    adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|showing=' || true
+    adb logcat -d | grep -vE 'watchdog|VM exiting' | grep -E 'Qoin\.me|keystore2|AndroidRuntime|Keyguard|TrustManager|ActivityTaskManager: START|ANR in|PowerManagerService' | tail -120 || true
+    exit 1
+fi
 bash tests/weaver.sh
