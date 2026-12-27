@@ -1,8 +1,11 @@
-name: FrostQore storage recovery and preflight
+name: FrostQore authenticated rehearsal recovery and preflight
 on:
   pull_request:
     paths:
       - 'crates/qoin-node/**'
+      - 'crates/qoin-p2p/**'
+      - 'apps/fotrgate/**'
+      - 'scripts/test-auth-rehearsal.py'
       - 'scripts/mainnet-preflight.py'
       - 'scripts/test-mainnet-preflight.py'
       - 'Cargo.lock'
@@ -12,7 +15,7 @@ permissions:
 jobs:
   recovery:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       CARGO_BUILD_JOBS: '1'
     steps:
@@ -22,8 +25,10 @@ jobs:
       - run: |
           rustup toolchain install 1.88.0 --profile minimal
           rustup override set 1.88.0
-          cargo test --locked --release -p qoin-node -- --test-threads=1
-          cargo build --locked --release -p qoin-node
+          cargo test --locked --release -p qoin-node -p qoin-p2p -p qoin-fotr -p fotrgate -- --test-threads=1
+          cargo build --locked --release -p qoin-node -p fotrgate
+      - name: Real pinned two-node rehearsal and reorg
+        run: python3 scripts/test-auth-rehearsal.py target/release
       - name: Independent read-only preflight tests (activation remains blocked)
         run: |
           set -euo pipefail

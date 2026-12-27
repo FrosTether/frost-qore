@@ -1,5 +1,5 @@
 use qoin_consensus::{mainnet_id, parse_hash, phased, qtst, Block, Payment, State, EMPTY};
-use qoin_p2p::{read, send, setup};
+use qoin_p2p::{read, send, setup, rehearsal};
 use qoin_pow::Worker;
 use qoin_primitives::{monetary::display, tape_b::record, Hash};
 use std::{
@@ -548,6 +548,30 @@ fn main() -> R<()> {
         return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC|OM-REHEARSAL|GENESIS-TEST (or --audit-store BLOCK_DIR NETWORK)".into());
     }
     let net = store_network(&a[3])?;
+    let public = env::var("QOIN_PUBLIC_ADDR").ok().filter(|s| !s.is_empty());
+    let peers: Vec<String> = env::var("QOIN_PEERS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if (public.is_some() || !peers.is_empty()) && !open_network(net) {
+        return Err("QTST and QOIN-RC stay loopback only: no public port or peers".into());
+    }
+    // Explicit mutually authenticated, loopback-only OM-REHEARSAL follower.
+    // No plaintext fallback or separate unauthenticated public port.
+    let peer_identity = match env::var_os("QOIN_REHEARSAL_IDENTITY") {
+        None => None,
+        Some(path) => {
+            if net != qoin_consensus::rehearsal_id() || public.is_some()
+                || peers.len() > rehearsal::MAX_REHEARSAL_PEERS {
+                return Err("authenticated peer mode requires OM-REHEARSAL, only pinned loopback peers if configured, and no public port".into());
+            }
+            for peer in &peers { rehearsal::address(peer)?; }
+            Some(rehearsal::load_identity(&PathBuf::from(path))?)
+        }
+    };
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, a[2].parse::<u16>()?))?;
     let dir = PathBuf::from(&a[1])
         .join(if net == mainnet_id() {
@@ -590,17 +614,6 @@ fn main() -> R<()> {
         chain.request("status")?
     );
     let (jobs, inbox) = mpsc::channel::<Job>();
-    let public = env::var("QOIN_PUBLIC_ADDR").ok().filter(|s| !s.is_empty());
-    let peers: Vec<String> = env::var("QOIN_PEERS")
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    if (public.is_some() || !peers.is_empty()) && !open_network(net) {
-        return Err("QTST and QOIN-RC stay loopback only: no public port or peers".into());
-    }
     if let Some(addr) = public {
         let listener = TcpListener::bind(&addr)?;
         println!("public {} (read, relay and shares only)", listener.local_addr()?);
@@ -609,7 +622,7 @@ fn main() -> R<()> {
     }
     if !peers.is_empty() {
         let jobs = jobs.clone();
-        thread::spawn(move || follow(peers, jobs));
+        thread::spawn(move || follow(peers, jobs, peer_identity));
     }
     {
         let jobs = jobs.clone();
@@ -707,10 +720,10 @@ fn serve_public(server: TcpListener, jobs: mpsc::Sender<Job>) {
 
 /// Pull blocks from peers whose best chain has more work than ours. Every
 /// block goes through the same validation as a local submit.
-fn follow(peers: Vec<String>, jobs: mpsc::Sender<Job>) {
+fn follow(peers: Vec<String>, jobs: mpsc::Sender<Job>, identity: Option<rehearsal::PeerIdentity>) {
     loop {
         for peer in &peers {
-            if let Err(e) = pull(peer, &jobs) {
+            if let Err(e) = pull(peer, &jobs, identity.as_ref()) {
                 println!("peer {peer}: {e}");
             }
         }
@@ -718,9 +731,16 @@ fn follow(peers: Vec<String>, jobs: mpsc::Sender<Job>) {
     }
 }
 
-fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
+fn peer_rpc(peer: &str, line: &str, identity: Option<&rehearsal::PeerIdentity>) -> Result<String, String> {
+    match identity {
+        Some(me) => rehearsal::rpc(peer, line, me),
+        None => qoin_p2p::rpc(peer, line),
+    }
+}
+
+fn pull(peer: &str, jobs: &mpsc::Sender<Job>, identity: Option<&rehearsal::PeerIdentity>) -> Result<(), String> {
     let ours = ask(jobs, "status".into(), false).ok_or("node busy")?;
-    let theirs = qoin_p2p::rpc(peer, "status")?;
+    let theirs = peer_rpc(peer, "status", identity)?;
     let (o, t): (Vec<_>, Vec<_>) = (
         ours.split_whitespace().collect(),
         theirs.split_whitespace().collect(),
@@ -730,14 +750,14 @@ fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
     }
     let work = |f: &[&str]| f[5].parse::<u64>().map_err(|_| "bad status".to_string());
     if work(&t)? <= work(&o)? {
-        return pull_pool(peer, jobs);
+        return pull_pool(peer, jobs, identity);
     }
     let height: u64 = t[2].parse().map_err(|_| "bad status")?;
     if height > LIMIT as u64 {
         return Err("peer outside the bounded run".into());
     }
     for n in 0..height {
-        let block = qoin_p2p::rpc(peer, &format!("get {n}"))?;
+        let block = peer_rpc(peer, &format!("get {n}"), identity)?;
         if block.len() > 2 * qoin_consensus::MAX_BLOCK_BYTES || !block.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("bad block from peer".into());
         }
@@ -748,13 +768,13 @@ fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
             }
         }
     }
-    pull_pool(peer, jobs)
+    pull_pool(peer, jobs, identity)
 }
 
 /// Copy a peer's waiting proofs, so whichever node makes the next block pays
 /// the listeners and icelinkers of both. Every proof is checked again here.
-fn pull_pool(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
-    let Ok(pool) = qoin_p2p::rpc(peer, "pool") else { return Ok(()) };
+fn pull_pool(peer: &str, jobs: &mpsc::Sender<Job>, identity: Option<&rehearsal::PeerIdentity>) -> Result<(), String> {
+    let Ok(pool) = peer_rpc(peer, "pool", identity) else { return Ok(()) };
     let limit = 2 * (qoin_consensus::rewards::MAX_SHARES + qoin_consensus::rewards::MAX_VERIFIERS);
     for line in pool.lines().skip(1).take(limit) {
         if line.starts_with("share ") || line.starts_with("verify ") {

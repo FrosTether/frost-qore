@@ -2730,8 +2730,10 @@ name = "qoin-p2p"
 version = "0.2.0-alpha.1"
 dependencies = [
  "hex",
+ "libc",
  "qoin-fotr",
  "qoin-primitives",
+ "zeroize",
 ]
 
 [[package]]

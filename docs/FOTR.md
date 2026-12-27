@@ -2,6 +2,12 @@
 
 fOTR v2 is FrostQore's off-the-record channel. It carries node RPC today (`fotr://HOST:PORT#FINGERPRINT` works anywhere a node address does) and is built to carry chat later. Code: `crates/qoin-fotr`, gateway: `apps/fotrgate`.
 
+For an explicit mutual-key, loopback-only OM-REHEARSAL follower, see
+[authenticated rehearsal peers](AUTHENTICATED-REHEARSAL-PEERS.md). The legacy
+gateway mode does not require a client identity and may forward arbitrary
+upstream RPC: do not expose that legacy mode to untrusted clients. Neither
+path is independently approved production peer transport.
+
 The fOTR in Finux (`frostit_fotr.py`) was a screen mock-up: its "tunnel ID" came from Python's `random` and its "encryption" wrapped text in brackets. v2 replaces it with working cryptography.
 
 ## How it works
