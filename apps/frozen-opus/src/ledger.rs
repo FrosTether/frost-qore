@@ -8,15 +8,25 @@
 //!
 //! Two things are never private: who mined a block, and where its reward goes.
 //! Payments may go through the optional private pool; see `pool`.
-use crate::{hash, ots, pool, Hash, R};
+//!
+//! 80% of a block goes to miners and 20% to Icelinkers, who play the last
+//! block's tape again. Both are paid by work over the last 12 blocks, as in
+//! `qoin_consensus::rewards`.
+use crate::{hash, ots, pool, tape::Tape, Hash, R};
 use borsh::{BorshDeserialize, BorshSerialize};
-use qoin_primitives::asert::{next_asert_target, TARGET_BLOCK_SPACING, U256};
+use qoin_consensus::rewards::{share_work, Window};
+use qoin_primitives::{
+    asert::{next_asert_target, TARGET_BLOCK_SPACING, U256},
+    monetary,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const ATOMS: u64 = 100_000_000;
-pub const CAP: u64 = 3_300_000_008_241_991;
-/// Smooth CryptoNote-style emission: each block pays 2^-20 of what is left.
-const EMISSION_SHIFT: u32 = 20;
+/// The same coins per block, and the same cap, as QOIN's locked schedule.
+pub const CAP: u64 = monetary::mainnet::MAX_SUPPLY_ATOMS;
+/// Shares a block can carry, and Icelinker checks. More would slow down new
+/// nodes, who test every one.
+pub const MAX_PROOFS: usize = 8;
 pub const MATURITY: u64 = 10;
 pub const FEE_PER_BYTE: u64 = 10;
 pub const MAX_IO: usize = 16;
@@ -32,7 +42,7 @@ const EASIEST: Hash = {
 };
 
 pub fn network() -> Hash {
-    hash(&[b"FROZEN-OPUS/OPUS-REHEARSAL/v2/zero-value/300/172800/shift-20/lmots-w8/ml-dsa-87-miners/stark-pool"])
+    hash(&[b"FROZEN-OPUS/OPUS-REHEARSAL/v3/zero-value/300/172800/qoin-schedule/80-20/tape-b/lmots-w8/ml-dsa-87-miners/stark-pool"])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -139,9 +149,82 @@ pub struct Header {
 pub struct Block {
     pub header: Header,
     pub txs: Vec<Tx>,
+    /// Work from the round before this one, which closed when `prev` was found.
+    pub shares: Vec<Share>,
+    pub checks: Vec<Check>,
     /// The miner's ML-DSA-87 key, named by `header.by`, and its signature.
     pub key: Vec<u8>,
     pub sig: Vec<u8>,
+}
+/// A block attempt that wasn't good enough for a block but shows work done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
+pub struct Share {
+    pub miner: Hash,
+    pub by: Hash,
+    pub root: Hash,
+    pub time: u64,
+    pub nonce: u64,
+}
+/// An Icelinker's proof that it played the newest block's tape again. `note`
+/// is any hash it wants on the chain, such as an AI receipt, or zeros.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
+pub struct Check {
+    pub owner: Hash,
+    pub note: Hash,
+    pub nonce: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
+pub enum Proof {
+    Share(Share),
+    Check(Check),
+}
+impl From<&Header> for Share {
+    fn from(h: &Header) -> Self {
+        Self {
+            miner: h.miner,
+            by: h.by,
+            root: h.root,
+            time: h.time,
+            nonce: h.nonce,
+        }
+    }
+}
+/// The search for the block after `parent`.
+#[derive(Clone, Debug)]
+pub struct Round {
+    pub parent: Hash,
+    pub height: u64,
+    pub target: Hash,
+    /// The parent's tape. There is none before the first block.
+    pub tape: Option<Hash>,
+}
+impl Round {
+    fn header(&self, s: &Share) -> Header {
+        Header {
+            height: self.height,
+            prev: self.parent,
+            time: s.time,
+            target: self.target,
+            root: s.root,
+            miner: s.miner,
+            by: s.by,
+            nonce: s.nonce,
+        }
+    }
+    /// Lower is better. `None` if the digest isn't worth a quarter of a block.
+    pub fn draw(&self, digest: &Hash) -> Option<u64> {
+        let d = u64::from_be_bytes(digest[..8].try_into().unwrap());
+        let weight = share_work(weight(&self.target));
+        (u128::from(d) * u128::from(weight) < 1 << 64).then_some(d)
+    }
+    fn test(&self, p: &Proof, pow: &mut Pow) -> R<u64> {
+        let digest = match p {
+            Proof::Share(s) => pow.digest(&self.header(s))?,
+            Proof::Check(c) => pow.check(self, c)?,
+        };
+        self.draw(&digest)
+            .ok_or_else(|| "a proof without enough work".into())
+    }
 }
 impl Block {
     /// The miner's last step, once the nonce is right.
@@ -168,25 +251,60 @@ impl Header {
     pub fn id(&self) -> Hash {
         hash(&[b"FROZEN-OPUS/BLOCK/2", &self.bytes()])
     }
+    pub fn tape(&self) -> Hash {
+        crate::tape::seed(&self.prev, &self.miner, &self.by)
+    }
 }
-pub fn root(txs: &[Tx]) -> Hash {
-    hash(&[b"FROZEN-OPUS/ROOT/1", &borsh::to_vec(txs).unwrap()])
+pub fn root(txs: &[Tx], shares: &[Share], checks: &[Check]) -> Hash {
+    hash(&[
+        b"FROZEN-OPUS/ROOT/2",
+        &borsh::to_vec(&(txs, shares, checks)).unwrap(),
+    ])
 }
 
 /// RandomX v2, from the existing qoin-pow crate, with this network's own seeds.
 #[derive(Default)]
-pub struct Pow(Option<(u64, qoin_pow::Engine)>);
+pub struct Pow {
+    engine: Option<(u64, qoin_pow::Engine)>,
+    /// The last tapes played: usually one to mine with and one to check.
+    tapes: Vec<Tape>,
+}
 // SAFETY: a RandomX VM has no thread affinity; `Pow` is only used through `&mut`.
 unsafe impl Send for Pow {}
 impl Pow {
     pub fn digest(&mut self, h: &Header) -> R<Hash> {
-        let era = h.height / 2048;
-        if self.0.as_ref().map(|e| e.0) != Some(era) {
-            self.0 = None;
+        self.play(h.height, &h.tape(), &h.bytes())
+    }
+    pub fn check(&mut self, r: &Round, c: &Check) -> R<Hash> {
+        let tape = r.tape.ok_or("there is no tape to check yet")?;
+        let attempt = [
+            b"FROZEN-OPUS/CHECK/1",
+            &network()[..],
+            &r.parent,
+            &borsh::to_vec(c).unwrap(),
+        ]
+        .concat();
+        self.play(r.height, &tape, &attempt)
+    }
+    fn play(&mut self, height: u64, tape: &Hash, attempt: &[u8]) -> R<Hash> {
+        let era = height / 2048;
+        if self.engine.as_ref().map(|e| e.0) != Some(era) {
+            self.engine = None;
             let seed = hash(&[b"FROZEN-OPUS/SEED/1", &network(), &era.to_le_bytes()]);
-            self.0 = Some((era, qoin_pow::Engine::new(&seed, false)?));
+            self.engine = Some((era, qoin_pow::Engine::new(&seed, false)?));
         }
-        Ok(self.0.as_mut().unwrap().1.calculate(&h.bytes()))
+        let i = match self.tapes.iter().position(|t| t.seed() == tape) {
+            Some(i) => i,
+            None => {
+                if self.tapes.len() == 4 {
+                    self.tapes.remove(0);
+                }
+                self.tapes.push(Tape::new(*tape));
+                self.tapes.len() - 1
+            }
+        };
+        let joined = self.tapes[i].join(attempt);
+        Ok(self.engine.as_mut().unwrap().1.calculate(&joined))
     }
 }
 /// Expected hashes for a target, from its top 128 bits.
@@ -194,17 +312,28 @@ fn work(target: &Hash) -> u128 {
     u128::MAX / u128::from_be_bytes(target[..16].try_into().unwrap()).max(1)
 }
 
+/// The same, as `rewards` counts it.
+fn weight(target: &Hash) -> u64 {
+    work(target).clamp(2, u32::MAX.into()) as u64
+}
+
 /// Who holds what at one block.
 #[derive(Clone, Default)]
 pub struct State {
     balance: HashMap<Hash, u64>,
     retired: HashMap<Hash, Hash>,
-    pending: BTreeMap<u64, (Hash, u64)>,
+    pending: BTreeMap<u64, Vec<(Hash, u64)>>,
     issued: u64,
     height: Option<u64>,
     pool: pool::Pool,
     /// Blocks mined by each public identity.
     miners: BTreeMap<Hash, u64>,
+    /// The last 12 blocks' work, which splits the reward.
+    window: Window,
+    /// Work behind one proof from the round that just closed.
+    share: u64,
+    /// Hashes that Icelinkers put on the chain, and the block they are in.
+    noted: HashMap<Hash, u64>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct LockInfo {
@@ -232,6 +361,7 @@ impl State {
             immature: self
                 .pending
                 .values()
+                .flatten()
                 .filter(|p| self.live(p.0) == *l)
                 .map(|p| p.1)
                 .sum(),
@@ -248,7 +378,11 @@ impl State {
         self.issued
     }
     pub fn reward(&self) -> u64 {
-        (CAP - self.issued) >> EMISSION_SHIFT
+        monetary::mainnet::block_subsidy_atoms(self.height.map_or(0, |h| h + 1))
+    }
+    /// The block that holds this note.
+    pub fn noted(&self, note: &Hash) -> Option<u64> {
+        self.noted.get(note).copied()
     }
     /// Can this transaction be applied now? Returns what is left for `next`.
     fn check(&self, tx: &Tx) -> R<u64> {
@@ -291,9 +425,10 @@ impl State {
         if h != self.height.map_or(0, |x| x + 1) {
             return Err("wrong height".into());
         }
-        if let Some((l, a)) = h
+        for (l, a) in h
             .checked_sub(MATURITY)
             .and_then(|m| self.pending.remove(&m))
+            .unwrap_or_default()
         {
             self.credit(l, a);
         }
@@ -304,7 +439,20 @@ impl State {
         }
         let reward = self.reward();
         self.issued += reward;
-        self.pending.insert(h, (b.header.miner, reward + fees));
+        let work = weight(&b.header.target);
+        let paid = self.window.advance_with(
+            b.header.miner,
+            work,
+            self.share.max(2),
+            &b.shares.iter().map(|s| s.miner).collect::<Vec<_>>(),
+            &b.checks.iter().map(|c| c.owner).collect::<Vec<_>>(),
+            reward + fees,
+        )?;
+        self.share = share_work(work);
+        self.pending.insert(h, paid.into_iter().collect());
+        for c in b.checks.iter().filter(|c| c.note != [0; 32]) {
+            self.noted.entry(c.note).or_insert(h);
+        }
         self.height = Some(h);
         self.pool.seal_block();
         *self.miners.entry(b.header.by).or_default() += 1;
@@ -313,7 +461,7 @@ impl State {
     #[cfg(test)]
     fn total(&self) -> u64 {
         self.balance.values().sum::<u64>()
-            + self.pending.values().map(|p| p.1).sum::<u64>()
+            + self.pending.values().flatten().map(|p| p.1).sum::<u64>()
             + self.pool.atoms()
     }
 }
@@ -330,6 +478,9 @@ pub struct Ledger {
     tip: Option<Hash>,
     state: State,
     pool: BTreeMap<Hash, Tx>,
+    /// Waiting proofs with their draws, for the open round and the one that
+    /// just closed.
+    proofs: HashMap<Hash, BTreeMap<Proof, u64>>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Added {
@@ -384,6 +535,96 @@ impl Ledger {
         let max = U256::from_be_bytes(EASIEST);
         next_asert_target(max, passed, p.height as i64, max).to_be_bytes()
     }
+    /// The search that follows `parent`, if we know that block.
+    pub fn round(&self, parent: Hash) -> Option<Round> {
+        let h = self.blocks.get(&parent).map(|e| &e.block.header);
+        if h.is_none() && parent != network() {
+            return None;
+        }
+        Some(Round {
+            parent,
+            height: h.map_or(0, |h| h.height + 1),
+            target: self.target(parent),
+            tape: h.map(Header::tape),
+        })
+    }
+    pub fn header(&self) -> Option<&Header> {
+        self.tip.map(|t| &self.blocks[&t].block.header)
+    }
+    /// Keep a proof for the next block. Returns false if it is known, late or
+    /// beaten by better ones, and an error if it is false.
+    pub fn prove(&mut self, parent: Hash, p: Proof, pow: &mut Pow) -> R<bool> {
+        let closed = self.header().map(|h| h.prev);
+        if (parent != self.tip() && Some(parent) != closed)
+            || self.proofs.get(&parent).is_some_and(|q| q.contains_key(&p))
+        {
+            return Ok(false);
+        }
+        let round = self.round(parent).ok_or("unknown round")?;
+        let draw = round.test(&p, pow)?;
+        let q = self.proofs.entry(parent).or_default();
+        q.insert(p, draw);
+        let same = |x: &Proof| std::mem::discriminant(x) == std::mem::discriminant(&p);
+        let worst = q
+            .iter()
+            .filter(|x| same(x.0))
+            .max_by_key(|x| x.1)
+            .map(|x| *x.0);
+        if q.keys().filter(|x| same(x)).count() > MAX_PROOFS {
+            let worst = worst.expect("there are some");
+            q.remove(&worst);
+            return Ok(worst != p);
+        }
+        Ok(true)
+    }
+    /// The proofs waiting to go into the next block.
+    fn waiting(&self) -> (Vec<Share>, Vec<Check>) {
+        let (mut shares, mut checks) = (vec![], vec![]);
+        let Some(won) = self.header() else {
+            return (shares, checks);
+        };
+        for p in self
+            .proofs
+            .get(&won.prev)
+            .into_iter()
+            .flat_map(|q| q.keys())
+        {
+            match p {
+                Proof::Share(s) if *s != Share::from(won) => shares.push(*s),
+                Proof::Share(_) => {}
+                Proof::Check(c) => checks.push(*c),
+            }
+        }
+        (shares, checks)
+    }
+    /// A block's shares and checks belong to the round its parent closed.
+    fn test_proofs(&self, b: &Block, pow: Option<&mut Pow>) -> R<()> {
+        fn tidy<T: Ord>(v: &[T]) -> bool {
+            v.len() <= MAX_PROOFS && v.windows(2).all(|w| w[0] < w[1])
+        }
+        if !tidy(&b.shares) || !tidy(&b.checks) {
+            return Err("proofs out of order, repeated or too many".into());
+        }
+        if b.shares.is_empty() && b.checks.is_empty() {
+            return Ok(());
+        }
+        let won = &self
+            .blocks
+            .get(&b.header.prev)
+            .ok_or("no round has closed yet")?
+            .block
+            .header;
+        if b.shares.contains(&Share::from(won)) {
+            return Err("the last block is counted twice".into());
+        }
+        let Some(pow) = pow else { return Ok(()) };
+        let round = self.round(won.prev).ok_or("unknown round")?;
+        let shares = b.shares.iter().map(|s| Proof::Share(*s));
+        for p in shares.chain(b.checks.iter().map(|c| Proof::Check(*c))) {
+            round.test(&p, pow)?;
+        }
+        Ok(())
+    }
     /// Add a block after checking its place, proof of work and contents.
     pub fn add(&mut self, block: Block, pow: &mut Pow, now: u64) -> R<Added> {
         self.insert(block, Some(pow), now)
@@ -413,15 +654,19 @@ impl Ledger {
         {
             return Err("wrong height, time or difficulty".into());
         }
-        if let Some(pow) = pow {
+        let mut pow = pow;
+        if let Some(pow) = &mut pow {
             if pow.digest(h)? > h.target {
                 return Err("not enough proof of work".into());
             }
         }
-        if borsh::to_vec(&block).unwrap().len() > MAX_BLOCK || root(&block.txs) != h.root {
+        if borsh::to_vec(&block).unwrap().len() > MAX_BLOCK
+            || root(&block.txs, &block.shares, &block.checks) != h.root
+        {
             return Err("wrong size or transaction root".into());
         }
         block.signature()?;
+        self.test_proofs(&block, pow)?;
         for tx in &block.txs {
             tx.well_formed()?;
         }
@@ -454,6 +699,7 @@ impl Ledger {
         self.tip = Some(id);
         let state = &self.state;
         self.pool.retain(|_, tx| state.check(tx).is_ok());
+        self.proofs.retain(|r, _| *r == id || *r == prev);
         Ok(())
     }
     /// Accept a transaction for the next block. Returns false if it was already here.
@@ -483,7 +729,7 @@ impl Ledger {
     /// An unsolved, unsigned block on the current tip.
     pub fn template(&self, miner: Hash, by: Hash, now: u64) -> Block {
         let mut state = self.state.clone();
-        let (mut txs, mut size) = (vec![], 8192); // header and signature
+        let (mut txs, mut size) = (vec![], 12288); // header, proofs, signature
         for tx in self.pool.values() {
             let n = borsh::to_vec(tx).unwrap().len();
             if size + n <= MAX_BLOCK && state.apply_tx(tx).is_ok() {
@@ -491,6 +737,7 @@ impl Ledger {
                 txs.push(tx.clone());
             }
         }
+        let (shares, checks) = self.waiting();
         let prev = self.tip();
         let floor = self.tip.map_or(0, |t| self.blocks[&t].block.header.time);
         let header = Header {
@@ -498,7 +745,7 @@ impl Ledger {
             prev,
             time: now.max(floor),
             target: self.target(prev),
-            root: root(&txs),
+            root: root(&txs, &shares, &checks),
             miner,
             by,
             nonce: 0,
@@ -506,6 +753,8 @@ impl Ledger {
         Block {
             header,
             txs,
+            shares,
+            checks,
             key: vec![],
             sig: vec![],
         }
@@ -591,7 +840,8 @@ mod tests {
     fn funded() -> Ledger {
         let mut l = Ledger::default();
         mine(&mut l, key(1).lock(), 300);
-        for _ in 0..MATURITY {
+        // Work counts for 12 blocks, and the last of it needs to mature.
+        for _ in 0..11 + MATURITY {
             mine(&mut l, [9; 32], 300);
         }
         l
@@ -600,7 +850,7 @@ mod tests {
     fn pay_rotate_and_follow() {
         let mut l = funded();
         let start = l.state.info(&key(1).lock()).atoms;
-        assert_eq!(start, CAP >> 20);
+        assert!(start > 1_337_013_370 && l.state.info(&key(1).lock()).immature == 0);
         let tx = pay(
             vec![key(1)],
             vec![Out {
@@ -728,7 +978,7 @@ mod tests {
             l.load(b.clone()).is_err(),
             "root must cover the transactions"
         );
-        b.header.root = root(&b.txs);
+        b.header.root = root(&b.txs, &[], &[]);
         assert!(l.load(b.clone()).unwrap_err().contains("signature"));
         b.sign(signer()).unwrap();
         assert!(l.load(b.clone()).is_err());
@@ -774,10 +1024,130 @@ mod tests {
         );
         assert_eq!(l.add(b, &mut pow, 1_800_000_000).unwrap(), Added::Tip);
     }
+    fn solve(l: &Ledger, pow: &mut Pow, parent: Hash, mut c: Check) -> Check {
+        let r = l.round(parent).unwrap();
+        while r.draw(&pow.check(&r, &c).unwrap()).is_none() {
+            c.nonce += 1;
+        }
+        c
+    }
+    #[test]
+    fn miners_get_eighty_and_icelinkers_twenty() {
+        let (mut l, mut pow) = (Ledger::default(), Pow::default());
+        let c = |owner: u8, note: u8| Check {
+            owner: [owner; 32],
+            note: [note; 32],
+            nonce: 0,
+        };
+        assert!(
+            l.prove(network(), Proof::Check(c(5, 0)), &mut pow).is_err(),
+            "no tape before the first block"
+        );
+        // Someone else's near miss for block 0.
+        let mut near = l.template([2; 32], me(), 1_800_000_000).header;
+        let r = l.round(network()).unwrap();
+        while r.draw(&pow.digest(&near).unwrap()).is_none() {
+            near.nonce += 1;
+        }
+        let share = Proof::Share(Share::from(&near));
+        assert!(l.prove(network(), share, &mut pow).unwrap());
+        assert!(!l.prove(network(), share, &mut pow).unwrap(), "only once");
+        mine(&mut l, [1; 32], 300);
+        // Checks of block 0's tape, made while block 1 is being mined.
+        let zero = l.tip();
+        for (owner, note) in [(5, 0), (6, 77)] {
+            let p = Proof::Check(solve(&l, &mut pow, zero, c(owner, note)));
+            assert!(l.prove(zero, p, &mut pow).unwrap());
+        }
+        let b1 = mine(&mut l, [1; 32], 300);
+        assert_eq!((b1.shares.len(), b1.checks.len()), (1, 0));
+        // Block weight 64, share weight 16, over two blocks: 128 to 16.
+        let (got, total) = (|n: u8| l.state.info(&[n; 32]).immature, 1_337_013_370u64);
+        assert_eq!(got(2), (total - total / 5).div_ceil(9));
+        assert_eq!(l.state.noted(&[77; 32]), None);
+        let b2 = l.template([1; 32], me(), 1_900_000_000);
+        assert_eq!((b2.shares.len(), b2.checks.len()), (0, 2));
+
+        // A false or misplaced proof spoils a block. Checked with real RandomX.
+        let mut bad = b2.clone();
+        while l
+            .round(zero)
+            .and_then(|r| r.draw(&pow.check(&r, &bad.checks[0]).unwrap()))
+            .is_some()
+        {
+            bad.checks[0].nonce += 1;
+        }
+        let test = |l: &Ledger, b: &Block, pow: &mut Pow| l.test_proofs(b, Some(pow));
+        assert!(test(&l, &bad, &mut pow).unwrap_err().contains("work"));
+        let mut bad = b2.clone();
+        bad.checks.swap(0, 1);
+        assert!(test(&l, &bad, &mut pow).unwrap_err().contains("order"));
+        let mut bad = b2.clone();
+        bad.shares.push(Share::from(&b1.header));
+        assert!(test(&l, &bad, &mut pow).unwrap_err().contains("twice"));
+        test(&l, &b2, &mut pow).unwrap();
+
+        mine(&mut l, [1; 32], 300);
+        let got = |n: u8| l.state.info(&[n; 32]).immature;
+        assert_eq!(got(5) + got(6), total / 5);
+        assert_eq!(got(5), total / 10);
+        assert_eq!(l.state.noted(&[77; 32]), Some(2));
+        assert_eq!(l.state.noted(&[0; 32]), None);
+        // The window keeps paying them, and the next block can't replay them.
+        let b3 = mine(&mut l, [1; 32], 300);
+        assert!(b3.checks.is_empty());
+        assert_eq!(l.state.info(&[5; 32]).immature, 2 * (total / 10));
+        let late = Proof::Check(solve(&l, &mut pow, zero, c(5, 0)));
+        assert!(
+            !l.prove(zero, late, &mut pow).unwrap(),
+            "that round is over"
+        );
+    }
+    #[test]
+    fn a_block_that_came_second_is_a_share() {
+        let (mut l, mut pow) = (Ledger::default(), Pow::default());
+        let solve = |l: &Ledger, miner: u8, pow: &mut Pow| {
+            let mut b = l.template([miner; 32], me(), 1_800_000_000);
+            while pow.digest(&b.header).unwrap() > b.header.target {
+                b.header.nonce += 1;
+            }
+            b.sign(signer()).unwrap();
+            b
+        };
+        let (first, second) = (solve(&l, 1, &mut pow), solve(&l, 2, &mut pow));
+        let now = 1_800_000_000;
+        assert_eq!(l.add(first.clone(), &mut pow, now).unwrap(), Added::Tip);
+        assert_eq!(l.add(second.clone(), &mut pow, now).unwrap(), Added::Side);
+        for b in [&first, &second] {
+            let p = Proof::Share(Share::from(&b.header));
+            assert!(l.prove(network(), p, &mut pow).unwrap());
+        }
+        let next = solve(&l, 1, &mut pow);
+        assert_eq!(next.shares, [Share::from(&second.header)], "not the winner");
+        assert_eq!(l.add(next, &mut pow, now).unwrap(), Added::Tip);
+        assert!(l.state.info(&[2; 32]).immature > 0);
+    }
+    #[test]
+    fn best_proofs_stay() {
+        let (mut l, mut pow) = (Ledger::default(), Pow::default());
+        mine(&mut l, [1; 32], 300);
+        let tip = l.tip();
+        let mut c = Check {
+            owner: [5; 32],
+            note: [0; 32],
+            nonce: 0,
+        };
+        for _ in 0..MAX_PROOFS + 4 {
+            c = solve(&l, &mut pow, tip, c);
+            l.prove(tip, Proof::Check(c), &mut pow).unwrap();
+            c.nonce += 1;
+        }
+        assert_eq!(l.proofs[&tip].len(), MAX_PROOFS);
+    }
     #[test]
     fn blocks_name_and_sign_their_miner() {
         let mut l = funded();
-        assert_eq!(l.state.miners()[&me()], MATURITY + 1);
+        assert_eq!(l.state.miners()[&me()], MATURITY + 12);
         let good = template(&l, [9; 32], 2_000_000_000);
         let other = qoin_crypto::create(qoin_crypto::ML).unwrap();
         let mut b = good.clone();
@@ -863,7 +1233,7 @@ mod tests {
         let tip = l.tip();
         let mut b = l.template([9; 32], me(), 2_000_000_000);
         b.txs.push(twice);
-        b.header.root = root(&b.txs);
+        b.header.root = root(&b.txs, &b.shares, &b.checks);
         b.sign(signer()).unwrap();
         assert!(l.load(b).unwrap_err().contains("already spent"));
         assert_eq!(l.tip(), tip);
@@ -918,7 +1288,7 @@ mod tests {
             assert!(l.submit(t.clone()).is_err(), "{why}");
             let mut b = l.template([9; 32], me(), 2_000_000_000);
             b.txs = vec![t];
-            b.header.root = root(&b.txs);
+            b.header.root = root(&b.txs, &b.shares, &b.checks);
             b.sign(signer()).unwrap();
             assert!(l.load(b).is_err(), "{why}, straight into a block");
         }
@@ -926,7 +1296,11 @@ mod tests {
         let much = take(&l, 20, out(5, 5 * ATOMS), vec![], [70; 32]);
         assert!(l.submit(much).unwrap_err().contains("not enough"));
         let mut b = Ledger::default();
-        for x in l.after(&[], usize::MAX).into_iter().take(11) {
+        for x in l
+            .after(&[], usize::MAX)
+            .into_iter()
+            .take(12 + MATURITY as usize)
+        {
             b.load(x).unwrap();
         }
         hide(&mut b, vec![note(20, 10), note(25, 200)]);

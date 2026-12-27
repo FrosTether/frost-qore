@@ -10,6 +10,8 @@ description = "FrozenOpus rehearsal: one-time rotating keys, FroZen-sealed Opus 
 qoin-primitives = {path="../../crates/qoin-primitives"}
 qoin-pow = {path="../../crates/qoin-pow"}
 qoin-crypto = {path="../../crates/qoin-crypto"}
+qoin-consensus = {path="../../crates/qoin-consensus"}
+sha3.workspace = true
 hex.workspace = true
 zeroize.workspace = true
 sha2 = "0.10"
