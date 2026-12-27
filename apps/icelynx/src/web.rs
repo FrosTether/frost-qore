@@ -11,6 +11,7 @@ use std::{
 };
 
 const PAGE: &str = include_str!("icelynx.html");
+const OBSERVATORY: &str = include_str!("icelynxer.html");
 
 fn esc(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric() || "-_. =:".contains(*c)).collect()
@@ -90,6 +91,7 @@ pub fn serve(listen: &str, node: &str) -> Result<(), Box<dyn std::error::Error>>
         let path = head.split_whitespace().nth(1).unwrap_or("/");
         let (code, kind, body) = match path {
             "/" | "/index.html" => ("200 OK", "text/html; charset=utf-8", PAGE.to_owned()),
+            "/icelynxer" | "/icelynxer.html" => ("200 OK", "text/html; charset=utf-8", OBSERVATORY.to_owned()),
             "/healthz" => ("200 OK", "text/plain", "ok".to_owned()),
             "/api/chain" => {
                 let fresh = cache.as_ref().is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(15));
