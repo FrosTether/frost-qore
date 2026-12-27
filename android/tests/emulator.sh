@@ -70,7 +70,7 @@ for i in {1..10}; do
 done
 if locked; then echo "The emulator did not unlock" >&2; exit 1; fi
 adb install out/QoinMe.apk
-timeout 800 adb shell am instrument -w dev.finux.qoin.genesis/dev.finux.qoin.Smoke | tee "$RUNNER_TEMP/smoke.log"
+timeout 400 adb shell am instrument -w dev.finux.qoin.genesis/dev.finux.qoin.Smoke | tee "$RUNNER_TEMP/smoke.log"
 if ! grep -q FROST_QNA_PASS "$RUNNER_TEMP/smoke.log"; then
     adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|showing=' || true
     adb logcat -d | grep -vE 'watchdog|VM exiting' | grep -E 'Qoin\.me|keystore2|AndroidRuntime|Keyguard|TrustManager|ActivityTaskManager: START|ANR in|PowerManagerService' | tail -120 || true
