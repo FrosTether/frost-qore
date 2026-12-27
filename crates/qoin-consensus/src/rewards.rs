@@ -7,6 +7,33 @@ pub const MAX_SHARES: usize = 32;
 /// Verifier (icelinker) proofs per block (OM-REHEARSAL only).
 pub const MAX_VERIFIERS: usize = 32;
 
+/// How one block's coins are divided. Every atom lands in exactly one part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parts {
+    /// Mining work, over the 12-block window. Holds the fees and rounding atoms.
+    pub miners: u64,
+    /// Icelinker proofs, over the same window.
+    pub nodes: u64,
+    /// Held by the chain for AI trainers. No key can spend it yet.
+    pub training: u64,
+    /// Held by the chain for training validators and security audits.
+    pub audit: u64,
+}
+
+impl Parts {
+    /// OM anchor rules: 80% miners, 20% nodes, fees included.
+    pub fn legacy(total: u64) -> Self {
+        Self { miners: total - total / 5, nodes: total / 5, training: 0, audit: 0 }
+    }
+    /// Fair-launch rules: 65% miners, 20% nodes, 10% training, 5% audit.
+    /// Only new coins are divided; fees go to miners. None on overflow.
+    pub fn fair(subsidy: u64, fees: u64) -> Option<Self> {
+        let (nodes, training, audit) = (subsidy / 5, subsidy / 10, subsidy / 20);
+        let miners = (subsidy - nodes - training - audit).checked_add(fees)?;
+        Some(Self { miners, nodes, training, audit })
+    }
+}
+
 /// Work found by listeners and by verifiers over the last 12 blocks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Window {
@@ -50,10 +77,10 @@ impl Window {
     // A block proof contributes its normal work. Additional shares have
     // their own lower difficulty. Neither share count nor luck adds chainwork.
     //
-    // The 20% goes to verifiers in proportion to the proofs they found over the
+    // The node part goes to verifiers in proportion to the proofs they found over the
     // same 12-block window. Every proof costs the same work, so one lock with
     // ten proofs earns exactly what ten locks with one proof each earn. A miner
-    // who leaves verifiers out of a block does not gain the 20%: it still goes
+    // who leaves verifiers out of a block does not gain that part: it still goes
     // to the window's verifiers. Only a window with none pays it to the winner.
     pub fn advance(
         &mut self,
@@ -63,11 +90,12 @@ impl Window {
         verifiers: &[Owner],
         total: u64,
     ) -> Result<Weights, &'static str> {
-        self.advance_with(winner, work, share_work(work), shares, verifiers, total)
+        self.advance_with(winner, work, share_work(work), shares, verifiers, Parts::legacy(total))
     }
 
     /// `proof_work` is the weight of one share or verifier proof. It differs
     /// from share_work(work) when the proofs were found at another height.
+    /// Pays the miner and node parts; the caller holds the other two.
     pub fn advance_with(
         &mut self,
         winner: Owner,
@@ -75,7 +103,7 @@ impl Window {
         proof_work: u64,
         shares: &[Owner],
         verifiers: &[Owner],
-        total: u64,
+        parts: Parts,
     ) -> Result<Weights, &'static str> {
         if work == 0
             || work > u32::MAX as u64
@@ -103,8 +131,8 @@ impl Window {
             }
             rows.push_back(row);
         }
-        let bonus = total / 5;
-        let mut paid = split(total - bonus, total_weights(&self.miners));
+        let bonus = parts.nodes;
+        let mut paid = split(parts.miners, total_weights(&self.miners));
         let checked = total_weights(&self.verifiers);
         if checked.is_empty() {
             *paid.entry(winner).or_default() += bonus;
@@ -160,6 +188,22 @@ mod tests {
         assert_eq!(got[&D], 106961070 + 178268449);
         assert!(Window::default().advance(A, 8, &[], &[[0; 32]], 10).is_err());
         assert!(Window::default().advance(A, 8, &[], &[B; 33], 10).is_err());
+    }
+    #[test]
+    fn fair_parts_keep_every_atom() {
+        let p = Parts::fair(1_337_013_370, 7).unwrap();
+        assert_eq!(
+            p,
+            Parts { miners: 869_058_691 + 7, nodes: 267_402_674, training: 133_701_337, audit: 66_850_668 }
+        );
+        for n in [0, 1, 4, 5, 9, 19, 20, 21, 11_098_978_495, u64::MAX] {
+            let p = Parts::fair(n, 0).unwrap();
+            assert_eq!(p.miners + p.nodes + p.training + p.audit, n);
+        }
+        assert_eq!(Parts::fair(100, u64::MAX), None);
+        let got = Window::default().advance_with(A, 8, 2, &[B], &[C], p).unwrap();
+        assert_eq!(got[&C], p.nodes);
+        assert_eq!(got.values().sum::<u64>(), p.miners + p.nodes);
     }
     #[test]
     fn extra_identities_earn_nothing_extra() {

@@ -51,7 +51,7 @@ fn repeat(forever: bool, mut round: impl FnMut() -> R<bool>) -> R<()> {
     }
 }
 
-/// Listener shares: they split 80% of each reward.
+/// Listener shares: they split 65% of each reward.
 fn share(port: &str, lock: &str, hz: Option<&str>, forever: bool) -> R<()> {
     let owner = parse_hash(lock)?;
     let tone = match hz {

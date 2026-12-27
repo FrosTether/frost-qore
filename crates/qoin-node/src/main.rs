@@ -309,6 +309,10 @@ impl Chain {
                 s.chainwork,
                 self.entries.len()
             )),
+            // Coins issued but held by the chain. Nothing can spend them yet.
+            ["reserves"] if qoin_consensus::fair_network(s.net) => {
+                Ok(format!("training={} audit={}", display(s.training), display(s.audit)))
+            }
             ["resolve", name] => {
                 qoin_consensus::name_code(name)?;
                 Ok(hex::encode(
@@ -995,7 +999,7 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
         while !c.worker.valid(&b.h, &net)? { b.h.nonce += 1; }
         c.ingest_at(b.clone(), false, b.h.timestamp)
     };
-    assert!(finish(&mut chain, &mut b0)?.contains("payout=31.33703149"));
+    assert!(finish(&mut chain, &mut b0)?.contains("payout=13.37013370"));
     // The same bytes never verify on the OM anchor or the mainnet candidate.
     for other in [qoin_consensus::om_id(), mainnet_id()] {
         assert!(State::new(other).verify(&b0, &mut Worker::default()).is_err());
@@ -1027,6 +1031,8 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
     assert!(paid.value > 0 && paid.unlock == 61);
     let b2 = next(&mut chain, b0.h.timestamp + 600)?;
     assert_eq!(chain.state().coins[&b2.reward_id([5; 32])].value, b2.payout / 5);
+    // Three blocks at 10% and 5% are held.
+    assert_eq!(chain.request("reserves")?, "training=4.01104011 audit=2.00552004");
     assert!(chain.request(&submit).is_err());
     Ok(())
 }

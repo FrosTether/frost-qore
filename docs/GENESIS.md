@@ -77,6 +77,6 @@ It can't be undone or edited, so all of this comes first. The [fair launch check
 - [ ] The 512-block limit on nodes is gone. At five minutes a block, a chain stops after about 43 hours.
 - [ ] Peer discovery, encrypted node connections and rate limits.
 - [ ] Independent security review, a public test run of at least 7 days, launch time announced at least 14 days ahead, and legal advice.
-- [ ] The wallet that gets the first 31.33703149 FQN has been restored from its backup once.
+- [ ] The wallet that gets the first block's reward has been restored from its backup once.
 - [ ] The invite wallets have been made and backed up in different places, or the charter says there are none.
 - [ ] The tone, name and start time are chosen.

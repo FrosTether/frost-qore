@@ -12,7 +12,8 @@ pub use qoin_primitives::om::rehearsal_network as rehearsal_id;
 fn monetary_network(net: Hash) -> bool {
     net == mainnet_id() || shared_network(net)
 }
-/// Networks that use the shared 80/20, 12-track coinbase.
+/// Networks that share each coinbase over a 12-track window: 80/20 on the OM
+/// anchor, 65/20/10/5 on the fair-launch networks (see rewards::Parts).
 pub fn shared_network(net: Hash) -> bool {
     net == om_id() || fair_network(net)
 }
@@ -550,6 +551,11 @@ pub struct State {
     recent: Vec<Hash>,
     first_time: u64,
     window: rewards::Window,
+    /// Atoms issued but held for AI trainers. Consensus has no way to spend
+    /// them yet, and never judges AI work. Fair-launch networks only.
+    pub training: u64,
+    /// The same, for training validators and security audits.
+    pub audit: u64,
     /// Wave seed of the parent block; verifiers prove they rebuilt its sine.
     parent_wave: Hash,
     /// OM-REHEARSAL: the search that ended with the parent block. This block
@@ -586,6 +592,8 @@ impl State {
             },
             first_time: 0,
             window: rewards::Window::default(),
+            training: 0,
+            audit: 0,
             parent_wave: EMPTY,
             closed: None,
         }
@@ -754,9 +762,6 @@ impl State {
         Ok(())
     }
     fn subsidy(&self) -> u64 {
-        if fair_network(self.net) {
-            return fair::subsidy_atoms(self.next, self.issued);
-        }
         if monetary_network(self.net) {
             mainnet::block_subsidy_atoms(self.next)
         } else {
@@ -838,8 +843,15 @@ impl State {
             let weight = work(h.compact_target_u64).ok_or("target")?;
             let proof_bits = self.proof_job()?.map_or(h.compact_target_u64, |j| j.bits);
             let proof_weight = rewards::share_work(work(proof_bits).ok_or("target")?);
+            let parts = if fair_network(self.net) {
+                rewards::Parts::fair(subsidy, fees).ok_or("fee overflow")?
+            } else {
+                rewards::Parts::legacy(b.payout)
+            };
+            next.training = next.training.checked_add(parts.training).ok_or("supply")?;
+            next.audit = next.audit.checked_add(parts.audit).ok_or("supply")?;
             let outputs = next.window.advance_with(
-                b.miner, weight, proof_weight, &owners, &verifiers, b.payout,
+                b.miner, weight, proof_weight, &owners, &verifiers, parts,
             )?;
             let unlock = self.next.checked_add(mainnet::COINBASE_MATURITY).ok_or("height overflow")?;
             for (owner, value) in outputs {
@@ -859,12 +871,7 @@ impl State {
                     .ok_or("height overflow")?,
             )?
         }
-        next.issued = if fair_network(self.net) {
-            if self.next == 0 && b.tx.is_some() {
-                return Err("genesis transaction");
-            }
-            self.issued.checked_add(subsidy).filter(|v| *v <= MAX_SUPPLY_ATOMS)
-        } else if monetary_network(self.net) {
+        next.issued = if monetary_network(self.net) {
             if self.next == 0 && b.tx.is_some() {
                 return Err("genesis transaction");
             }
@@ -878,7 +885,9 @@ impl State {
         if next
             .coins
             .values()
-            .try_fold(0u64, |s, c| s.checked_add(c.value))
+            .map(|c| c.value)
+            .chain([next.training, next.audit])
+            .try_fold(0u64, u64::checked_add)
             != Some(next.issued)
         {
             return Err("supply conservation");
@@ -1615,7 +1624,8 @@ mod genesis_tests {
         let b0 = Block::parse(&b0.bytes()).unwrap();
         assert_eq!((b0.h.magic, b0.h.prev_block_id), (GENESIS_MAGIC, net));
         let s1 = s0.verify(&b0, &mut worker).unwrap();
-        assert_eq!(s1.issued, 3_133_703_149);
+        assert_eq!(s1.issued, 1_337_013_370);
+        assert_eq!((s1.training, s1.audit), (133_701_337, 66_850_668));
         // Fully mined, but on another tone or too early: refused.
         let mut off = template(start + 299);
         while genesis::carrier(&off.wave_seed()) == charter.tone {

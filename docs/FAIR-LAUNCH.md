@@ -8,15 +8,24 @@ Status: these run on OM-REHEARSAL, the zero-value test chain. Nothing here launc
 
 | | Rule |
 | --- | --- |
-| First block | 31.33703149 FQN (31.337031492, cut to the 8 decimals the chain stores) |
-| Decline | 31.337031492 × e^(−height / 859,973): a little less every block, half after about 5 years 8 months |
-| Tail | 0.61803398 FQN a block from height 3,376,265 (about year 32) |
-| Cap | 33,000,000.08241991 FQN, unchanged; the tail reaches it about a century later |
-| Listeners | 80%, by mining work over the last 12 blocks |
+| First block | 13.37013370 FQN, the same schedule as every other network here |
+| Decline | × 0.758379 every 596,364 blocks (about 5 years 8 months), 73 times |
+| Cap | 33,000,000.08241991 FQN, unchanged |
+| Miners, including listeners who mine | 65%, by mining work over the last 12 blocks, plus all fees |
 | Icelinkers | 20%, by proofs over the last 12 blocks ([VERIFIERS.md](VERIFIERS.md)) |
+| AI training | 10%, held by the chain |
+| Training validators and security audits | 5%, held by the chain |
 | Owner | Nothing. No premine and no developer cut |
 
-The first year issues about 3.1 million FQN, under 12% of what is issued before the tail.
+The first year issues about 1.41 million FQN (13.37013370 × 105,120 blocks), about 4% of the cap.
+
+## The held 15%
+
+The training and audit parts count as issued, but they are not coins and no key can spend them. They add up from block to block. `reserves` on a node shows both totals.
+
+Paying them out needs a rule that does not exist yet: who may approve a payment, and how many approvals it takes. Until then the coins stay held, so nobody, including the owner, can take them. Consensus never judges AI work, and must not start to: a cheated score may cost the training part, but cannot create coins.
+
+A split does not make anyone a profit. That depends on what the coin buys.
 
 ## What "listening" means
 
