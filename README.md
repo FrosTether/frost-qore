@@ -21,13 +21,13 @@ Run the read-only preflight from the repository root:
 python3 scripts/mainnet-preflight.py
 ```
 
-Exit 2 means review or implementation is still required. Exit 1 means a locked source rule or fixture check failed. Neither status launches a node. A monetary pass is not mainnet readiness.
+Exit 2 means review or implementation is still required. Exit 1 means a locked source rule or fixture check failed. Neither status launches a node. A monetary pass is not mainnet readiness. Preflight also reports the pinned fixture's header suite independently of the monetary audit; a compatible suite alone is not full genesis validation.
 
 Production release order: distinct genesis/network charter; durable chain storage; authenticated peer sync; independent two-node validation including reorg and restart; wallet recovery and matured send/receive; post-quantum and private-transaction security review; signed releases and explicit activation authorization. No production deployment is performed by the preflight.
 
 ## Development and historical references
 
-- [Suite inventory](docs/FROSTQORE-SUITE.md)
+- [Suite inventory](docs/FROSTQORE-SUITE.md) — [read-only block store recovery](docs/STORAGE-RECOVERY.md)
 - [Frostnote waveform](docs/FROSTNOTE.md), [QOIN wallet](docs/QOIN-ME.md), [fOTR](docs/FOTR.md)
 - [Historical development protocol](docs/PROTOCOL.md), [historical genesis rehearsal](docs/GENESIS.md), [OM rehearsal rules](docs/FAIR-LAUNCH.md)
 

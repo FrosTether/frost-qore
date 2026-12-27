@@ -16,6 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod storage;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 const LIMIT: usize = 512;
 struct Entry {
@@ -57,22 +58,13 @@ impl Chain {
         if self.initial.net != qtst() || *parent == self.initial.net {
             return Ok(0);
         }
-        let time = fs::read_to_string(self.receipt(parent))?.parse::<u64>()?;
+        let time = storage::receipt_time(&self.receipt(parent))?;
         Ok(time.checked_add(300).ok_or("time overflow")?)
     }
     fn write_receipt(&self, path: &std::path::Path, time: u64) -> R<()> {
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = File::create_new(&tmp)?;
-        write!(file, "{time}")?;
-        file.sync_all()?;
-        let result = fs::hard_link(&tmp, path);
-        fs::remove_file(tmp)?;
-        if let Err(e) = result {
-            if e.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(e.into());
-            }
-        }
-        File::open(&self.receipts)?.sync_all()?;
+        // Another validated node may already have installed this clock receipt.
+        // Keep the first durable record; callers validate its value.
+        storage::publish_once(path, time.to_string().as_bytes())?;
         Ok(())
     }
     /// Reloading blocks this node already stored, or block files copied from
@@ -80,13 +72,17 @@ impl Chain {
     /// accepted; consensus still enforces proof, Part A and 300 s header
     /// spacing. A missing receipt is rebuilt from the header timestamp, and the
     /// wall clock is not consulted, so restart and recovery need neither the
-    /// old receipts folder nor a correct clock.
+    /// old receipts folder nor a correct clock. A partial receipt copy uses
+    /// the later of the header timestamp and parent due time.
     fn reload_time(&self, id: &Hash, parent: &Hash, header_time: u64) -> R<()> {
         let path = self.receipt(id);
         if !path.try_exists()? {
-            self.write_receipt(&path, header_time)?;
+            // A partially restored receipt folder can retain a later parent
+            // admission time. Rebuild a missing child conservatively, never
+            // before either the mandatory header time or that parent's due time.
+            self.write_receipt(&path, header_time.max(self.due(parent)?))?;
         }
-        let seen = fs::read_to_string(path)?.parse::<u64>()?;
+        let seen = storage::receipt_time(&path)?;
         if seen < self.due(parent)? {
             return Err("invalid reward clock receipt".into());
         }
@@ -99,22 +95,16 @@ impl Chain {
             return Err("QTST reward clock locked".into());
         }
         if persist && !path.try_exists()? {
-            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-            let mut file = File::create_new(&tmp)?;
-            write!(file, "{clock}")?;
-            file.sync_all()?;
-            let result = fs::hard_link(&tmp, &path);
-            fs::remove_file(tmp)?;
-            if let Err(e) = result {
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(e.into());
-                }
-            }
-            File::open(&self.receipts)?.sync_all()?;
+            self.write_receipt(&path, clock)?;
         }
-        let seen = fs::read_to_string(path)?.parse::<u64>()?;
+        let seen = storage::receipt_time(&path)?;
         if seen < due || seen > clock {
             return Err("invalid reward clock receipt".into());
+        }
+        if persist {
+            // A relay may reuse a valid receipt whose writer stopped between
+            // link and directory sync. Sync that path before storing the block.
+            File::open(&self.receipts)?.sync_all()?;
         }
         Ok(())
     }
@@ -159,16 +149,8 @@ impl Chain {
             }
         }
         let (_, tape) = record(&b.wave_seed(), &prev);
-        let label = format!("{:06}-{}.blk", b.h.height, hex::encode(id));
         if persist {
-            let tmp = self
-                .dir
-                .join(format!(".{label}.{}.tmp", std::process::id()));
-            let mut f = File::create_new(&tmp)?;
-            f.write_all(&b.bytes())?;
-            f.sync_all()?;
-            fs::rename(tmp, self.dir.join(label))?;
-            File::open(&self.dir)?.sync_all()?;
+            storage::store_block(&self.dir, &b)?;
         }
 
         let wins = state.chainwork > self.state().chainwork
@@ -450,8 +432,69 @@ impl Chain {
         }
     }
 }
+// Both live startup and the read-only audit use the same network identity
+// restrictions. This is not permission to open a production network.
+fn store_network(arg: &str) -> R<Hash> {
+    let net = if matches!(arg, "QOIN-RC" | "QOIN-RC-EMPTY") {
+        mainnet_id()
+    } else if arg == "QTST" {
+        qtst()
+    } else if arg == "OM-REHEARSAL" {
+        // Private, zero-value run of the OM shared-reward rules on its own
+        // network id. Loopback only, like every other mode of this node.
+        qoin_consensus::rehearsal_id()
+    } else if arg == "GENESIS-TEST" {
+        let charter = qoin_consensus::load_charter()?;
+        println!("charter {} tone={}Hz not-before={} invite={}-of-{}", charter.name, charter.tone_hz(),
+            charter.not_before, charter.invite_threshold, charter.invite_keys.len());
+        charter.network
+    } else {
+        parse_hash(arg)?
+    };
+    if hex::encode(net) == "697ed0accee7bee445b93e14899a0880b38792984b73baca61896a73eab2c284"
+        || hex::encode(net) == "de78d243c1ca90761b54f63db1670cabdddcf0efbf08f37e2d954adec3879a27"
+        || hex::encode(net) == "179d43169a648a9bf4780f2eeccc3cec082b249e23c347e35bc74f387c335a07"
+    {
+        return Err("retired QTST network".into());
+    }
+    if net == qoin_consensus::om_id() {
+        return Err("OM anchor cannot be opened through the QDEV network argument".into());
+    }
+    if net == EMPTY {
+        return Err("zero network".into());
+    }
+    Ok(net)
+}
+
+fn replay_store(chain: &mut Chain) -> R<()> {
+    for block in storage::read_blocks(&chain.dir, LIMIT)? {
+        // No wall-clock dependency for saved bytes. Every block is checked
+        // against its parent state and proof, just as on live admission.
+        chain.ingest_at(block, false, 0)?;
+    }
+    Ok(())
+}
+
+fn audit_store(dir: PathBuf, net: Hash) -> R<String> {
+    let mut chain = Chain {
+        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
+        round: None, receipts: PathBuf::new(), dir,
+        initial: State::new(net), tip: net, entries: BTreeMap::new(), worker: Worker::default(),
+    };
+    // No socket, no directories created, no genesis inserted, no clock
+    // receipts consulted or written. This verifies the consensus block files
+    // only, not QTST local elapsed-time/admission receipts or production readiness.
+    replay_store(&mut chain)?;
+    chain.request("status")
+}
+
 fn main() -> R<()> {
     let a: Vec<_> = env::args().collect();
+    if a.len() == 4 && a[1] == "--audit-store" {
+        let net = store_network(&a[3])?;
+        println!("verified stored blocks (consensus only; no local admission audit): {}", audit_store(PathBuf::from(&a[2]), net)?);
+        return Ok(());
+    }
     if a.len() >= 3 && a[1] == "--audit-shared" {
         let mut state = State::new(qoin_consensus::om_id());
         let mut verifier = Worker::default();
@@ -502,36 +545,9 @@ fn main() -> R<()> {
         return Ok(());
     }
     if a.len() != 4 {
-        return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC|OM-REHEARSAL|GENESIS-TEST".into());
+        return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC|OM-REHEARSAL|GENESIS-TEST (or --audit-store BLOCK_DIR NETWORK)".into());
     }
-    let net = if matches!(a[3].as_str(), "QOIN-RC" | "QOIN-RC-EMPTY") {
-        mainnet_id()
-    } else if a[3] == "QTST" {
-        qtst()
-    } else if a[3] == "OM-REHEARSAL" {
-        // Private, zero-value run of the OM shared-reward rules on its own
-        // network id. Loopback only, like every other mode of this node.
-        qoin_consensus::rehearsal_id()
-    } else if a[3] == "GENESIS-TEST" {
-        let charter = qoin_consensus::load_charter()?;
-        println!("charter {} tone={}Hz not-before={} invite={}-of-{}", charter.name, charter.tone_hz(),
-            charter.not_before, charter.invite_threshold, charter.invite_keys.len());
-        charter.network
-    } else {
-        parse_hash(&a[3])?
-    };
-    if hex::encode(net) == "697ed0accee7bee445b93e14899a0880b38792984b73baca61896a73eab2c284"
-        || hex::encode(net) == "de78d243c1ca90761b54f63db1670cabdddcf0efbf08f37e2d954adec3879a27"
-        || hex::encode(net) == "179d43169a648a9bf4780f2eeccc3cec082b249e23c347e35bc74f387c335a07"
-    {
-        return Err("retired QTST network".into());
-    }
-    if net == qoin_consensus::om_id() {
-        return Err("OM anchor cannot be opened through the QDEV network argument".into());
-    }
-    if net == EMPTY {
-        return Err("zero network".into());
-    }
+    let net = store_network(&a[3])?;
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, a[2].parse::<u16>()?))?;
     let dir = PathBuf::from(&a[1])
         .join(if net == mainnet_id() {
@@ -563,25 +579,7 @@ fn main() -> R<()> {
         entries: BTreeMap::new(),
         worker: Worker::default(),
     };
-    let mut files = vec![];
-    for f in fs::read_dir(&chain.dir)? {
-        let p = f?.path();
-        if p.extension().is_some_and(|e| e == "blk") {
-            files.push(p)
-        }
-    }
-    files.sort();
-    for p in files {
-        if p.metadata()?.len() > qoin_consensus::MAX_BLOCK_BYTES as u64 {
-            return Err("oversize block".into());
-        }
-        let b = Block::parse(&fs::read(&p)?)?;
-        let expected = format!("{:06}-{}.blk", b.h.height, hex::encode(b.h.block_id()));
-        if p.file_name().unwrap() != expected.as_str() {
-            return Err("block filename mismatch".into());
-        }
-        chain.ingest(b, false)?;
-    }
+    replay_store(&mut chain)?;
     if net == mainnet_id() && a[3] != "QOIN-RC-EMPTY" && chain.entries.is_empty() {
         let bytes = hex::decode(include_str!("../../../scripts/rc-genesis.hex").trim())?;
         chain.ingest(Block::parse(&bytes)?, true)?;
@@ -769,6 +767,12 @@ fn pull_pool(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
 
 #[test]
 fn shorter_harder_chain_wins() -> R<()> {
+    let d = env::temp_dir().join(format!(
+        "qoin-reorg-store-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&d)?;
     let mut c = Chain {
         pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
         round: None,
@@ -793,7 +797,8 @@ fn shorter_harder_chain_wins() -> R<()> {
         if i == 0 {
             parent = b.h.block_id();
         }
-        c.ingest_at(b, false, t + 400000)?;
+        c.ingest_at(b.clone(), false, t + 400000)?;
+        storage::store_block(&d, &b)?;
     }
     assert_eq!((c.state().next, c.state().chainwork), (4, 20));
     for delta in [300, 600] {
@@ -808,10 +813,13 @@ fn shorter_harder_chain_wins() -> R<()> {
             b.h.nonce += 1;
         }
         parent = b.h.block_id();
-        c.ingest_at(b, false, t + 400000)?;
+        c.ingest_at(b.clone(), false, t + 400000)?;
+        storage::store_block(&d, &b)?;
     }
     assert_eq!((c.state().next, c.state().chainwork), (3, 24));
     assert_eq!(c.tip, parent);
+    assert_eq!(audit_store(d.clone(), qtst())?, c.request("status")?);
+    fs::remove_dir_all(d)?;
     Ok(())
 }
 
@@ -1028,6 +1036,19 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
     let b2 = next(&mut chain, b0.h.timestamp + 600)?;
     assert_eq!(chain.state().coins[&b2.reward_id([5; 32])].value, b2.payout / 5);
     assert!(chain.request(&submit).is_err());
+    // These three independently validated rehearsal blocks (never production
+    // funds) must also reconstruct exactly the same tip and accounting from
+    // an immutable directory, without pending shares or local admission data.
+    let dir = env::temp_dir().join(format!(
+        "qoin-om-rehearsal-audit-{}-{}",
+        std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&dir)?;
+    for block in [&b2, &b0, &b1] { storage::store_block(&dir, block)?; }
+    assert_eq!(audit_store(dir.clone(), net)?, chain.request("status")?);
+    assert_eq!(fs::read_dir(&dir)?.count(), 3);
+    assert!(audit_store(dir.clone(), mainnet_id()).is_err());
+    fs::remove_dir_all(dir)?;
     Ok(())
 }
 
@@ -1059,21 +1080,55 @@ fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
     let g = mine(&mut c, time, time + 1000)?;
     let n = mine(&mut c, time + 300, time + 1300)?;
     let issued = c.state().issued;
-    let reload = |c: &mut Chain, clock: u64| -> R<()> {
-        let mut files: Vec<_> = fs::read_dir(&blocks)?.map(|f| f.map(|f| f.path())).collect::<Result<_, _>>()?;
-        files.sort();
-        for p in files {
-            c.ingest_at(Block::parse(&fs::read(p)?)?, false, clock)?;
+    // Audit exact saved block files without consulting the old receipt folder.
+    let snapshot = || -> R<Vec<(PathBuf, Vec<u8>)>> {
+        let mut out = Vec::new();
+        for d in [&blocks, &old, &new] {
+            for f in fs::read_dir(d)? {
+                let p = f?.path();
+                out.push((p.clone(), fs::read(p)?));
+            }
         }
-        Ok(())
+        out.sort();
+        Ok(out)
     };
+    let before = snapshot()?;
+    assert_eq!(audit_store(blocks.clone(), qtst())?, c.request("status")?);
+    assert_eq!(snapshot()?, before);
+    assert!(audit_store(blocks.clone(), mainnet_id()).is_err());
+    assert_eq!(snapshot()?, before);
+    // A changed payout has the same header ID and a valid filename, but must
+    // fail full consensus validation. Audit never rewrites the damaged bytes.
+    let path = blocks.join(format!("{:06}-{}.blk", n.h.height, hex::encode(n.h.block_id())));
+    let mut corrupt = n.clone();
+    corrupt.payout += 1;
+    fs::write(&path, corrupt.bytes())?;
+    assert!(audit_store(blocks.clone(), qtst()).is_err());
+    assert_eq!(fs::read(&path)?, corrupt.bytes());
+    fs::write(&path, n.bytes())?;
+    // Missing parent cannot be silently skipped or repaired from local receipts.
+    let gp = blocks.join(format!("{:06}-{}.blk", g.h.height, hex::encode(g.h.block_id())));
+    let hidden = gp.with_extension("missing");
+    fs::rename(&gp, &hidden)?;
+    assert!(audit_store(blocks.clone(), qtst()).is_err());
+    assert!(!gp.exists());
+    fs::rename(hidden, &gp)?;
+    assert_eq!(snapshot()?, before);
+    let reload = |c: &mut Chain| replay_store(c);
     // Restart with the old receipts but a clock that is far behind.
     let mut r = chain(&old);
-    reload(&mut r, 1)?;
+    reload(&mut r)?;
     assert_eq!((r.state().issued, r.tip), (issued, n.h.block_id()));
+    // A partial receipt backup: missing child, retained parent's admission
+    // time later than its header. Recovery must not relax its 300 s floor.
+    fs::remove_file(r.receipt(&n.h.block_id()))?;
+    let mut partial = chain(&old);
+    reload(&mut partial)?;
+    assert_eq!(storage::receipt_time(&partial.receipt(&n.h.block_id()))?, time + 1300);
+    assert_eq!(partial.due(&n.h.block_id())?, time + 1600);
     // Recovery on a new machine: only the block files, no receipts folder.
     let mut fresh = chain(&new);
-    reload(&mut fresh, 1)?;
+    reload(&mut fresh)?;
     assert_eq!((fresh.state().issued, fresh.tip), (issued, n.h.block_id()));
     assert!(fresh.receipt(&g.h.block_id()).is_file());
     let owner = hex::encode([3u8; 32]);
@@ -1091,7 +1146,24 @@ fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
     // A forged early receipt is still refused on reload.
     fs::write(fresh.receipt(&n.h.block_id()), (time + 1).to_string())?;
     let mut forged = chain(&new);
-    assert!(reload(&mut forged, 1).is_err());
+    assert!(reload(&mut forged).is_err());
     fs::remove_dir_all(base)?;
+    Ok(())
+}
+
+#[test]
+fn read_only_audit_does_not_create_a_fixture_or_directory() -> R<()> {
+    let d = env::temp_dir().join(format!(
+        "qoin-audit-empty-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    assert!(audit_store(d.clone(), mainnet_id()).is_err());
+    assert!(!d.exists());
+    fs::create_dir(&d)?;
+    let status = audit_store(d.clone(), mainnet_id())?;
+    assert_eq!(status, format!("QOIN-RC {} 0 {} 0.00000000 0 0", hex::encode(mainnet_id()), hex::encode(mainnet_id())));
+    assert_eq!(fs::read_dir(&d)?.count(), 0);
+    fs::remove_dir(d)?;
     Ok(())
 }

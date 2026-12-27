@@ -2718,6 +2718,7 @@ name = "qoin-node"
 version = "0.2.0-alpha.1"
 dependencies = [
  "hex",
+ "libc",
  "qoin-consensus",
  "qoin-p2p",
  "qoin-pow",
