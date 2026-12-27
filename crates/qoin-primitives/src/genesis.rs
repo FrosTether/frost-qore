@@ -9,9 +9,13 @@ use std::sync::OnceLock;
 
 pub const FIRST_LINE: &str = "QOIN TEST GENESIS CHARTER 1";
 /// The rules a charter chain runs. Change this label with any rule change.
-const RULES: &[u8] = b"fair-launch-v4/split-65-20-10-5/sine-window-288/frostsync40/genesis-tone-1";
+const RULES: &[u8] = b"fair-launch-v5/split-65-20-10-5/payout-3-of-5/sine-window-288/frostsync40/genesis-tone-1";
 pub const MAX_BYTES: usize = 2048;
 pub const MAX_INVITE_KEYS: usize = 9;
+/// A charter names this many payout keys, or none.
+pub const PAYOUT_KEYS: usize = 5;
+/// How many of them must approve a payout. Not adjustable per chain.
+pub const PAYOUT_THRESHOLD: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Charter {
@@ -25,6 +29,9 @@ pub struct Charter {
     pub invite_threshold: u8,
     /// Locks (addresses) of the ML-DSA-87 invite keys, ascending.
     pub invite_keys: Vec<Hash>,
+    /// Locks of the five ML-DSA-87 payout keys, ascending. Empty: the held
+    /// training and audit coins can never be paid out on this chain.
+    pub payout_keys: Vec<Hash>,
 }
 
 /// The carrier index (0..=8) the tape layout derives from a wave seed.
@@ -56,17 +63,24 @@ impl Charter {
             .ok_or("charter tone must be one of the nine solfeggio tones in Hz")? as u8;
         let not_before = number(field("not-before")?)?;
         let invite_threshold = u8::try_from(number(field("invite-threshold")?)?).map_err(|_| "invite threshold")?;
-        let mut invite_keys = Vec::new();
+        let (mut invite_keys, mut payout_keys) = (Vec::new(), Vec::new());
         for line in lines {
-            let key = line.strip_prefix("invite-key=").ok_or("unknown charter line")?;
-            let raw: Hash = hex::decode(key).ok().and_then(|k| k.try_into().ok()).ok_or("invite key: 64 hex characters")?;
+            let (key, keys) = match line.split_once('=') {
+                Some(("invite-key", k)) if payout_keys.is_empty() => (k, &mut invite_keys),
+                Some(("payout-key", k)) => (k, &mut payout_keys),
+                _ => return Err("unknown or misplaced charter line"),
+            };
+            let raw: Hash = hex::decode(key).ok().and_then(|k| k.try_into().ok()).ok_or("charter key: 64 hex characters")?;
             if hex::encode(raw) != key || raw == [0; 32] {
-                return Err("invite key: 64 lowercase hex characters");
+                return Err("charter key: 64 lowercase hex characters");
             }
-            invite_keys.push(raw);
+            keys.push(raw);
         }
         if invite_keys.len() > MAX_INVITE_KEYS || invite_keys.windows(2).any(|w| w[0] >= w[1]) {
             return Err("invite keys must be unique, sorted and at most nine");
+        }
+        if !matches!(payout_keys.len(), 0 | PAYOUT_KEYS) || payout_keys.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("name five different payout keys, sorted, or none");
         }
         if usize::from(invite_threshold) > invite_keys.len() || (invite_threshold == 0) != invite_keys.is_empty() {
             return Err("invite threshold must be 1 to the number of invite keys, or 0 with none");
@@ -78,6 +92,7 @@ impl Charter {
             not_before,
             invite_threshold,
             invite_keys,
+            payout_keys,
         })
     }
     pub fn tone_hz(&self) -> u64 {
@@ -149,6 +164,21 @@ mod tests {
         ] {
             assert!(Charter::parse(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+    #[test]
+    fn five_payout_keys_or_none() {
+        let with = |keys: &[u8]| {
+            let mut s = text("528", "1", &[1]);
+            for k in keys { s += &format!("payout-key={}\n", hex::encode([*k; 32])); }
+            s
+        };
+        assert_eq!(Charter::parse(with(&[1, 2, 3, 4, 5]).as_bytes()).unwrap().payout_keys.len(), 5);
+        assert!(Charter::parse(with(&[]).as_bytes()).unwrap().payout_keys.is_empty());
+        for bad in [&[1, 2, 3, 4][..], &[1, 2, 3, 4, 5, 6], &[1, 1, 2, 3, 4], &[2, 1, 3, 4, 5], &[0, 1, 2, 3, 4]] {
+            assert!(Charter::parse(with(bad).as_bytes()).is_err(), "{bad:?}");
+        }
+        let late = with(&[1, 2, 3, 4, 5]) + &format!("invite-key={}\n", hex::encode([9; 32]));
+        assert!(Charter::parse(late.as_bytes()).is_err());
     }
     #[test]
     fn carrier_matches_the_tape_layout() {

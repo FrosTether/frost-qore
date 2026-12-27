@@ -309,9 +309,24 @@ impl Chain {
                 s.chainwork,
                 self.entries.len()
             )),
-            // Coins issued but held by the chain. Nothing can spend them yet.
+            // Coins issued but held by the chain until three payout keys agree.
             ["reserves"] if qoin_consensus::fair_network(s.net) => {
                 Ok(format!("training={} audit={}", display(s.training), display(s.audit)))
+            }
+            // Held coins, the next payout number, standing approvals and every payout made.
+            ["payouts"] if qoin_consensus::fair_network(s.net) => {
+                let mut lines = Vec::new();
+                for part in qoin_consensus::payout::Part::ALL {
+                    lines.push(format!("{} held={} next={}", part.name(), display(s.held(part)), s.payouts.serial(part)));
+                }
+                for (part, signer, a) in s.payouts.standing(s.next) {
+                    lines.push(format!("approval {} by={} to={} amount={} height={}", part.name(), hex::encode(signer), hex::encode(a.recipient), display(a.amount), a.height));
+                }
+                // The newest 100; older ones stay in the blocks.
+                for p in s.payouts.paid.iter().rev().take(100) {
+                    lines.push(format!("paid {} to={} amount={} height={}", p.part.name(), hex::encode(p.recipient), display(p.amount), p.height));
+                }
+                Ok(lines.join("\n"))
             }
             ["resolve", name] => {
                 qoin_consensus::name_code(name)?;
@@ -660,6 +675,7 @@ fn tone_arg(arg: Option<&str>) -> Result<u8, Box<dyn std::error::Error>> {
 const PUBLIC: &[&str] = &[
     "status", "get", "tape", "balance", "coins", "resolve", "handle", "lesson", "qlc", "reveal",
     "share-job", "share", "submit", "verify-job", "verify", "pool",
+    "reserves", "payouts",
 ];
 const PUBLIC_CONNECTIONS: usize = 16;
 

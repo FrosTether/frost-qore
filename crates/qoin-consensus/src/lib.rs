@@ -1,5 +1,6 @@
 //! QDEV and private QTST. One optional spend per block. All amounts are atoms.
 pub mod invite;
+pub mod payout;
 pub mod rewards;
 mod shared;
 pub use shared::{check_tone, sine_digest, Queue, Share, Verify, NO_TONE, SOLFEGGIO};
@@ -292,6 +293,8 @@ impl Payment {
         hash(&[
             if self.input == lesson_input() {
                 b"QOIN_LESSON_V1"
+            } else if payout::is_input(&self.input) {
+                b"QOIN_PAYOUT_V1"
             } else if self.sine {
                 b"QOIN_SINE_V1"
             } else if self.anchor.is_some() && self.input == EMPTY {
@@ -353,6 +356,7 @@ impl Payment {
         if p.sine && p.input == lesson_input() {
             return Err("lesson records cannot be SINEd");
         }
+        p.approval()?;
         Ok(p)
     }
     pub fn id(&self, net: &Hash) -> Hash {
@@ -552,10 +556,12 @@ pub struct State {
     first_time: u64,
     window: rewards::Window,
     /// Atoms issued but held for AI trainers. Consensus has no way to spend
-    /// them yet, and never judges AI work. Fair-launch networks only.
+    /// them except by a payout three named keys approve (payout.rs), and never
+    /// judges AI work. Fair-launch networks only.
     pub training: u64,
     /// The same, for training validators and security audits.
     pub audit: u64,
+    pub payouts: payout::Payouts,
     /// Wave seed of the parent block; verifiers prove they rebuilt its sine.
     parent_wave: Hash,
     /// OM-REHEARSAL: the search that ended with the parent block. This block
@@ -594,6 +600,7 @@ impl State {
             window: rewards::Window::default(),
             training: 0,
             audit: 0,
+            payouts: Default::default(),
             parent_wave: EMPTY,
             closed: None,
         }
@@ -673,6 +680,10 @@ impl State {
     }
     fn available(&self, t: &Payment) -> R<Option<(String, Hash)>> {
         self.window_ok(t)?;
+        if let Some((part, serial)) = t.approval()? {
+            self.check_approval(t, part, serial)?;
+            return Ok(None);
+        }
         if let Some(pack) = t.lesson_record()? {
             if !lessons_enabled(self.net) {
                 return Err("lesson records are off on this network");
@@ -806,7 +817,11 @@ impl State {
         }
         let mut next = self.clone();
         if let Some(t) = &b.tx {
-            if let Some(pack) = t.lesson_record()? {
+            if let Some((part, serial)) = t.approval()? {
+                self.window_ok(t)?;
+                let signer = self.check_approval(t, part, serial)?;
+                next.record_approval(t, part, signer)?;
+            } else if let Some(pack) = t.lesson_record()? {
                 self.available(t)?;
                 let signer = lock(ML, &t.key)?;
                 next.lessons.insert(pack, Lesson { signer, height: self.next });
@@ -1596,6 +1611,11 @@ mod genesis_tests {
         for k in &locks {
             text += &format!("invite-key={}\n", hex::encode(k));
         }
+        let mut payers: Vec<_> = (0..5).map(|_| qoin_crypto::create(ML).unwrap()).collect();
+        payers.sort_by_key(|sk| id(sk));
+        for sk in &payers {
+            text += &format!("payout-key={}\n", hex::encode(id(sk)));
+        }
         let charter = genesis::activate(text.as_bytes()).unwrap();
         assert!(genesis::activate(text.replace("528", "639").as_bytes()).is_err());
         let net = charter.network;
@@ -1682,6 +1702,87 @@ mod genesis_tests {
         let mut stranger = b1.clone();
         stranger.miner = [9; 32];
         assert_eq!(admits(&members, &stranger), Err("not invited"));
+        payouts_need_three_of_the_five(&s1, &payers, &keys[0], &mut worker);
+    }
+    /// Continues the charter chain above from its genesis.
+    fn payouts_need_three_of_the_five(s1: &State, payers: &[Secret], outsider: &Secret, worker: &mut Worker) {
+        use payout::{Part, APPROVAL_BLOCKS};
+        let net = s1.net;
+        let to = [8; 32];
+        let block = |s: &State, tx: Option<Payment>| -> R<Block> {
+            let mut b = s.template([1; 32], tx, s.timestamp + 300)?;
+            b.set_tone(4)?;
+            Ok(b)
+        };
+        // Unmined blocks are enough for the rules; one full path is mined below.
+        let step = |s: &State, tx: Payment| s.transition(&block(s, Some(tx))?);
+        let yes = |s: &State, n: usize, part, to, amount| {
+            Payment::approve(&net, s.parent, &payers[n], part, s.payouts.serial(part), to, amount).unwrap()
+        };
+        let t = Part::Training;
+        let amount = 100_000_000;
+
+        // Refused: outsiders, too much, SINEd or paying a fee, a forged amount, another chain.
+        let bad = Payment::approve(&net, s1.parent, outsider, t, 0, to, amount).unwrap();
+        assert_eq!(step(s1, bad).err(), Some("not one of the payout keys the genesis named"));
+        assert_eq!(step(s1, yes(s1, 0, t, to, s1.training + 1)).err(), Some("payout is more than the chain holds for it"));
+        assert!(Payment::approve(&net, s1.parent, &payers[0], t, 0, to, 0).is_err());
+        let good = yes(s1, 0, t, to, amount);
+        assert_eq!(Payment::parse(&good.bytes()).unwrap().bytes(), good.bytes());
+        for change in [|p: &mut Payment| p.sine = true, |p: &mut Payment| p.fee = 1, |p: &mut Payment| p.input[23] = 2, |p: &mut Payment| p.anchor = None] {
+            let mut p = good.clone();
+            change(&mut p);
+            assert!(Payment::parse(&p.bytes()).is_err());
+            assert!(step(s1, p).is_err());
+        }
+        for change in [|p: &mut Payment| p.amount += 1, |p: &mut Payment| p.recipient = [9; 32], |p: &mut Payment| p.input[23] = 1] {
+            let mut p = good.clone();
+            change(&mut p);
+            if p.input[23] == 1 { p.amount = 1; }
+            assert_eq!(step(s1, p).err(), Some("invalid signature"));
+        }
+        let foreign = Payment::approve(&rehearsal_id(), s1.parent, &payers[0], t, 0, to, amount).unwrap();
+        assert_eq!(step(s1, foreign).err(), Some("invalid signature"));
+        for other in [rehearsal_id(), om_id(), qtst()] {
+            let s = State::new(other);
+            let p = Payment::approve(&other, s.parent, &payers[0], t, 0, to, 1).unwrap();
+            assert!(s.available(&p).is_err());
+        }
+
+        // Two approvals pay nothing, and one key can't approve twice.
+        let a = step(s1, good.clone()).unwrap();
+        assert_eq!(step(&a, yes(&a, 0, t, to, amount)).err(), Some("this key already approved this payout"));
+        let b = step(&a, yes(&a, 1, t, to, amount)).unwrap();
+        assert!(b.payouts.paid.is_empty() && b.coins.values().all(|c| c.owner != to));
+        assert_eq!(b.training, 3 * 133_701_337);
+        // Other amounts, addresses or parts don't add up with them.
+        for p in [yes(&b, 2, t, to, amount - 1), yes(&b, 2, t, [9; 32], amount), yes(&b, 2, Part::Audit, to, amount)] {
+            assert!(step(&b, p).unwrap().payouts.paid.is_empty());
+        }
+        // Changing one's mind takes the first approval back.
+        let moved = step(&b, yes(&b, 1, t, [9; 32], amount)).unwrap();
+        assert!(step(&moved, yes(&moved, 2, t, to, amount)).unwrap().payouts.paid.is_empty());
+
+        // The third pays, once, mined and checked in full.
+        let third = yes(&b, 4, t, to, amount);
+        let mut mined = block(&b, Some(third.clone())).unwrap();
+        seal(&mut mined, worker);
+        let c = b.verify(&Block::parse(&mined.bytes()).unwrap(), worker).unwrap();
+        let coin = &c.coins[&third.id(&net)];
+        assert_eq!((coin.owner, coin.value, coin.unlock), (to, amount, b.next + 60));
+        assert_eq!((c.training, c.audit), (4 * 133_701_337 - amount, 4 * 66_850_668));
+        assert_eq!(c.issued, 4 * 1_337_013_370);
+        assert_eq!((c.payouts.serial(t), c.payouts.serial(Part::Audit), c.payouts.standing(c.next).count()), (1, 0, 0));
+        // A still-anchored approval from that payout can't start another.
+        let second = yes(&a, 1, t, to, amount);
+        assert!(c.window_ok(&second).is_ok());
+        assert_eq!(step(&c, second).err(), Some("approval is for another payout"));
+
+        // Approvals lapse.
+        let mut late = b.clone();
+        late.next = s1.next + APPROVAL_BLOCKS;
+        assert_eq!(late.payouts.standing(late.next).count(), 2);
+        assert_eq!(late.payouts.standing(late.next + 1).count(), 1);
     }
 }
 
