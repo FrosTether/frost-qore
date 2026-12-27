@@ -54,7 +54,9 @@ adb shell svc power stayon true
 adb shell locksettings set-pin 1337
 # Android reacts to a new PIN a little later, and may put the lock screen over the app.
 # Lock and unlock once with the PIN, so the phone is in the state a real owner leaves it in.
-locked() { adb shell dumpsys window policy | tr -d '\r' | grep -Eq '^ *showing=true'; }
+# Read the whole dump before matching: grep -q stops early, and under pipefail the
+# broken pipe that leaves behind makes a locked screen read as unlocked.
+locked() { local policy; policy="$(adb shell dumpsys window policy | tr -d '\r')"; grep -Eq '^ *showing=true' <<< "$policy"; }
 sleep 3
 adb shell input keyevent KEYCODE_SLEEP
 for i in {1..20}; do locked && break; sleep 1; done
