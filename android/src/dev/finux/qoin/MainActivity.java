@@ -369,8 +369,10 @@ public final class MainActivity extends Activity {
                 }
             }catch(Vault.Problem e){problem=e.getMessage();}
             catch(OutOfMemoryError e){problem="F30 · Insufficient memory. Close other apps, then try again.";}
-            catch(Exception e){problem=mode==SAVE_ACCOUNT?"Could not confirm the account backup. Check it in your account, then save it again.":mode==SAVE_KEY?"Could not confirm the saved Recovery Key. Save it again somewhere else.":"F43 · This phone's key could not be used. Try again, or use your Recovery Key or passphrase.";}
-            finally{wipe(secret);}
+            catch(Exception e){
+                android.util.Log.w("Qoin.me","phone key step "+mode,e);
+                problem=mode==SAVE_ACCOUNT?"Could not confirm the account backup. Check it in your account, then save it again.":mode==SAVE_KEY?"Could not confirm the saved Recovery Key. Save it again somewhere else.":"F43 · This phone's key could not be used. Try again, or use your Recovery Key or passphrase.";
+            }finally{wipe(secret);}
             final String err=problem;final String[] result=locks;
             runOnUiThread(()->{
                 busy=false;

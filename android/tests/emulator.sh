@@ -67,5 +67,8 @@ adb shell dumpsys window policy | grep -A3 KeyguardServiceDelegate || true
 if locked; then echo "The emulator did not unlock" >&2; exit 1; fi
 adb install out/QoinMe.apk
 timeout 400 adb shell am instrument -w dev.finux.qoin.genesis/dev.finux.qoin.Smoke | tee "$RUNNER_TEMP/smoke.log"
-grep -q FROST_QNA_PASS "$RUNNER_TEMP/smoke.log"
+if ! grep -q FROST_QNA_PASS "$RUNNER_TEMP/smoke.log"; then
+    adb logcat -d -t 4000 | grep -E 'Qoin\.me|keystore2|AndroidRuntime' | tail -80
+    exit 1
+fi
 bash tests/weaver.sh
