@@ -62,11 +62,16 @@ public final class Smoke extends Instrumentation {
         f.addCategory(Intent.CATEGORY_OPENABLE);f.addDataType("*/*");
         return addMonitor(f,new ActivityResult(Activity.RESULT_OK,new Intent().setData(document)),true);
     }
-    Uri document(String name){
+    Uri document(String name)throws Exception{
         ContentValues v=new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME,name);
         v.put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream");
-        return getTargetContext().getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
+        ContentResolver files=getTargetContext().getContentResolver();
+        Uri made=files.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
+        // A media scan drops entries that have no file yet. The real picker hands over an existing file.
+        files.openOutputStream(made,"w").close();
+        shell("content call --uri content://media --method scan_volume --arg external_primary");
+        return made;
     }
     void phoneKey(Activity a)throws Exception{
         File dir=getTargetContext().getNoBackupFilesDir();
