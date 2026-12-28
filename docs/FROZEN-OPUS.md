@@ -12,7 +12,7 @@ A separate, zero-value network that tries several ideas together: keys that chan
 | Opus as the network | Nodes talk only in Opus-over-RTP packets with sealed data in the padding | Works; still runs on ordinary UDP/IP |
 | AI on nodes | Any node can offer a model; jobs are sealed and relayed | Works; nothing proves which model ran |
 | A tape for every mining round | One of nine tones on the left, the miner's beat on the right; each attempt uses a second of side A and one of side B | Works; the sound is public and secures nothing |
-| 80/20 rewards | 80% to miners, 20% to Icelinkers, who play the last tape again | Same split as OM-REHEARSAL; AI nodes are Icelinkers by default |
+| 80/20 rewards | 80% to miners, 20% to Icelinkers, who play the last tape again | The split OM-REHEARSAL used before it added held parts; AI nodes are Icelinkers by default |
 | Forward-secret AI prompts | Every prompt has its own key, destroyed after use | Works; established parts, our protocol |
 | A model sized to the device | Times the memory, then the real model | Works; the speed a node offers is its own claim |
 | Hiding identity in prompts | Replaced on the asker's device, restored in the answer | Lowers risk; not anonymity |
@@ -34,7 +34,7 @@ A payment with one input and one recipient is 1,260 bytes. The same on QOIN with
 
 ## Chain
 
-RandomX v2 (Wownero's family of proof of work) through `qoin-pow` with its own seeds, 300-second ASERT, heaviest chain wins. Coins per block match mQoin, the Wownero-like coin in `frost-wownero`, through the same `monetary::fair` code as OM-REHEARSAL: 31.33703149 to start, a little less every block, half after about 596,088 blocks (5 years 8 months), then a tail of 0.61803398 until the 33,000,000.08241991 cap. No premine. mQoin's own proposal starts at 31.33700000 and leaves the cap open; OM-REHEARSAL's version settled both. Block rewards mature after 10 blocks.
+RandomX v2 (Wownero's family of proof of work) through `qoin-pow` with its own seeds, 300-second ASERT, heaviest chain wins. Coins per block match mQoin, the Wownero-like coin in `frost-wownero`, in `apps/frozen-opus/src/coins.rs`: 31.33703149 to start, a little less every block, half after about 596,088 blocks (5 years 8 months), then a tail of 0.61803398 until the 33,000,000.08241991 cap. No premine. mQoin's own proposal starts at 31.33700000 and leaves the cap open; this version settles both. OM-REHEARSAL itself has moved to the QOIN schedule. Block rewards mature after 10 blocks.
 
 ### The tape
 
@@ -51,7 +51,7 @@ The tape is made from public data, so anyone can play it ahead of time. It doesn
 
 ### 80% and 20%
 
-Both parts are paid by work over the last 12 blocks, with the same code as [OM-REHEARSAL](FAIR-LAUNCH.md).
+Both parts are paid by work over the last 12 blocks, with the code [OM-REHEARSAL](FAIR-LAUNCH.md) uses for its miner and node parts.
 
 * **80% to miners.** An attempt worth a quarter of a block is a *share*. The next block carries up to 8 of them, so small miners are paid between blocks.
 * **20% to Icelinkers.** They play the newest block's tape again and prove it with a quarter block of work. A block carries up to 8 of these *checks*. If the last 12 blocks have none, the block's finder gets the 20%.
