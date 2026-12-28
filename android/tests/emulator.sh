@@ -61,16 +61,31 @@ sleep 3
 adb shell input keyevent KEYCODE_SLEEP
 for i in {1..20}; do locked && break; sleep 1; done
 locked || { echo "The emulator did not lock" >&2; exit 1; }
+# Type the PIN only once its field is on screen. Keys typed before that are lost or
+# land as a short wrong PIN, and five wrong PINs lock the keyguard out for 30 seconds.
+pin_field() {
+    local ui
+    adb shell uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1 || return 1
+    ui="$(adb shell cat /data/local/tmp/ui.xml 2>/dev/null | tr -d '\r' || true)"
+    grep -q 'pinEntry' <<< "$ui"
+}
 for i in {1..10}; do
     adb shell input keyevent KEYCODE_WAKEUP
     adb shell wm dismiss-keyguard
-    sleep 2
+    for j in {1..10}; do pin_field && break; sleep 1; done
+    # If the field never shows up, type anyway, as before.
+    pin_field || echo "No PIN field seen on try $i" >&2
     adb shell input text 1337
     adb shell input keyevent 66
-    sleep 3
+    for j in {1..5}; do locked || break; sleep 1; done
     locked || break
 done
-if locked; then echo "The emulator did not unlock" >&2; exit 1; fi
+if locked; then
+    echo "The emulator did not unlock" >&2
+    adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|showing=' || true
+    adb logcat -d | grep -E 'Keyguard|LockSettings|lockout|Bouncer' | tail -60 || true
+    exit 1
+fi
 adb install out/QoinMe.apk
 timeout 800 adb shell am instrument -w dev.finux.qoin.genesis/dev.finux.qoin.Smoke | tee "$RUNNER_TEMP/smoke.log"
 if ! grep -q FROST_QNA_PASS "$RUNNER_TEMP/smoke.log"; then
