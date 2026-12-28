@@ -12,6 +12,7 @@
 //! * `scrub`: swaps identifying details for stand-ins before a prompt leaves the device.
 //! * `ai`: sealed AI jobs, relayed so that no single node sees both who and what.
 pub mod ai;
+pub mod coins;
 pub mod ledger;
 pub mod link;
 pub mod node;
