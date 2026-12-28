@@ -63,7 +63,12 @@ for i in {1..20}; do locked && break; sleep 1; done
 locked || { echo "The emulator did not lock" >&2; exit 1; }
 # Type the PIN only once its field is on screen. Keys typed before that are lost or
 # land as a short wrong PIN, and five wrong PINs lock the keyguard out for 30 seconds.
-pin_field() { local ui; ui="$(adb shell uiautomator dump /dev/tty 2>/dev/null | tr -d '\r' || true)"; grep -q 'pinEntry' <<< "$ui"; }
+pin_field() {
+    local ui
+    adb shell uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1 || return 1
+    ui="$(adb shell cat /data/local/tmp/ui.xml 2>/dev/null | tr -d '\r' || true)"
+    grep -q 'pinEntry' <<< "$ui"
+}
 for i in {1..10}; do
     adb shell input keyevent KEYCODE_WAKEUP
     adb shell wm dismiss-keyguard
