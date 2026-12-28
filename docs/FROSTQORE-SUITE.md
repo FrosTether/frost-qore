@@ -14,6 +14,7 @@ frost-qore is the home of the one FrostQoin chain. `main` starts as an unchanged
 | Qoin.me wallet | `apps/qoinlocker`, `crates/qoin-wallet`, `android/` | Desktop/CLI: create, back up, restore, balance, sign spends, register names; takes `HOST:PORT`. Android: creates and recovers a wallet and checks its balance on a node you name. No send on Android yet. |
 | FrostWeaver miner | `apps/frostweaver` | CLI and desktop. Part A / Part B rounds, partial-work shares (`--share`). The desktop tab still only connects to QDEV and QTST. |
 | IceLynx observer | `apps/icelynx` | Verifies and lists the chain. New here: replays OM-SHARED and OM-REHEARSAL, with per-block shares and reward split. Read-only on shared networks. |
+| FrostHum listener app | `apps/frosthum` | Listen-to-mine web app (hum.finux.tech) with its listen server, gateway and block sealer: shares count only while a wallet is playing, each block pays 80% to listeners' shares and 20% to verifier nodes, no owner cut and no fixed payout. 4-second ML-DSA-87 sine wallets made under a picked solfeggio, recorded on every mint. See [apps/frosthum/README.md](../apps/frosthum/README.md). |
 | Admin controller | `apps/qoin-admin` | Private, token-protected operator panel and CLI for one node: status, peers, IceLynx health, recent blocks, lookups and "sync now" from configured peers. Loopback only, no keys. See [ADMIN.md](ADMIN.md). |
 
 ## What this branch adds

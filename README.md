@@ -1,6 +1,6 @@
 # FrostQore
 
-Canonical FrostQoin source: node, FrostWeaver miner, Qoin.me wallet, IceLynx observer, and Qore relay. [Component inventory](docs/FROSTQORE-SUITE.md). Older Frostnote and alternate OM/GENESIS-TEST documentation is historical, not a production launch recipe.
+Canonical FrostQoin source: node, FrostWeaver miner, Qoin.me wallet, IceLynx observer, Qore relay, and the FrostHum listener app (`apps/frosthum`). [Component inventory](docs/FROSTQORE-SUITE.md). Older Frostnote and alternate OM/GENESIS-TEST documentation is historical, not a production launch recipe.
 
 ## Mainnet activation
 
