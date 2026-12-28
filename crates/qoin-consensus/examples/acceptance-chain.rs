@@ -11,7 +11,7 @@ use qoin_crypto::{create, lock, public, Secret, ML};
 use qoin_primitives::{monetary::mainnet::COINBASE_MATURITY, tape_b::WaveHalf, Hash};
 
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-/// Seconds between ordinary blocks: a little slow, as real mining always is here.
+/// Seconds between ordinary blocks: what ASERT aims for on a charter chain.
 const PACE: u64 = 330;
 const BLOCKS: u64 = COINBASE_MATURITY + 4;
 

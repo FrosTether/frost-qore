@@ -37,13 +37,11 @@ nothing here has been switched on for a live chain.
 
 ## Open questions
 
-- **Difficulty only goes down.** Because no block may come sooner than 300 s,
-  the chain can never get ahead of ASERT's schedule. Any slow stretch, or a
-  miner simply stopping for a while, makes difficulty easier for good: two days
-  of total delay halves it, and it never climbs back. Fixing this means letting
-  blocks catch up (for example "never ahead of genesis + 300 s × height" instead
-  of "300 s after the parent"), which changes the 300-second reward rule. Not
-  changed here.
+- **Difficulty only goes down on the older networks.** On QTST, QOIN-RC, OM and
+  OM-REHEARSAL, no block may come sooner than the 300 s ASERT aims for, so any
+  slow stretch makes difficulty easier for good. Charter chains keep the
+  300 s minimum but aim for 330 s, so difficulty rises and falls there. See
+  [MAINNET-ACCEPTANCE.md](MAINNET-ACCEPTANCE.md#difficulty).
 - **Zero clock tolerance.** On phased networks a block even one second ahead of
   a peer's clock is refused, and it is not retried later. Honest miners whose
   clocks run a little fast can lose blocks. A small hold-and-retry queue would

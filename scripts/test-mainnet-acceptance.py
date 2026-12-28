@@ -9,7 +9,7 @@ Two nodes with separate empty stores each get the same blocks: a throwaway
 charter chain with one signed payment, and blocks that each break one rule.
 Both must refuse every bad block for the right reason, agree on the result and
 come back identical after a restart. Two launch blockers are then measured:
-whether the pinned QOIN genesis opens, and what replacing old blocks costs.
+whether the pinned QOIN genesis opens, and what replacing a young chain costs.
 
 Exit 1: a check failed. Exit 2: the checks passed, but mainnet is still
 blocked. Exit 0: neither. Nothing here has value or leaves this computer.
@@ -153,7 +153,7 @@ def main():
             ports = [ready(a), ready(b)]
             check("both nodes are identical after a restart", [view(p, payee) for p in ports] == first)
 
-            # Launch blocker 1: replace blocks that are hours old. Node A is
+            # Launch blocker 1: replace blocks on a chain that is hours old. Node A is
             # handed the new branch; node B follows A over its public port.
             for block in rival:
                 rpc(ports[0], "submit " + block)
@@ -162,9 +162,14 @@ def main():
             while rpc(ports[1], "status").split()[3] != after[0].split()[3] and time.monotonic() < end:
                 time.sleep(1)
             check("both nodes agree on competing branches", view(ports[1], payee) == after)
+            # The good chain keeps to 330 s, which holds difficulty at 8 hashes. The branch comes at 300 s.
+            check("difficulty rises when blocks come at the minimum gap",
+                  int(facts["main-work"]) <= 8 * int(facts["main"]) and int(facts["rival-work"]) > 8 * int(facts["rival"]),
+                  f"main {facts['main-work']}/{facts['main']}, branch {facts['rival-work']}/{facts['rival']}")
             if after[2] != first[0][2]:
-                blockers.append(f"Old blocks can be replaced: {facts['rival-hashes']} RandomX hashes on one CPU core undid a "
-                                f"payment and {int(facts['main']) - 2} blocks, because difficulty can never rise above its starting value.")
+                blockers.append(f"A new chain is cheap to rewrite until difficulty catches up with its miners: "
+                                f"{facts['rival-hashes']} RandomX hashes on one CPU core undid a payment and "
+                                f"{int(facts['main']) - 2} blocks. Mainnet needs a higher starting difficulty.")
         finally:
             for p in procs:
                 if p.poll() is None:
