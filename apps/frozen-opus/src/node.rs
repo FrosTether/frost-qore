@@ -1,8 +1,8 @@
 //! A node: keeps the chain, passes blocks, payments, offers and sealed jobs
 //! between its links, and optionally mines and answers AI jobs.
 use crate::{
-    ai::{Offer, Worker},
-    ledger::{Added, Block, Ledger, LockInfo, Pow, Tx},
+    ai::{JobKey, Offer, Worker},
+    ledger::{Added, Block, Check, Header, Ledger, LockInfo, Pow, Proof, Share, Tx},
     link::{ConnId, Endpoint, Event},
     now,
     pool::{Note, View},
@@ -26,6 +26,7 @@ const MAX_OFFERS: usize = 256;
 const MAX_JOBS: usize = 1024;
 const JOB_TTL: Duration = Duration::from_secs(600);
 const MAX_WAITING: usize = 8;
+const MAX_RECEIPTS: usize = 1000;
 const MAX_ASK: usize = 200;
 const PAGE: usize = 8000;
 
@@ -41,6 +42,20 @@ pub enum Msg {
     Blocks(Vec<Block>),
     Pay(Tx),
     Offer(Box<Offer>),
+    /// Work for the round after `parent`.
+    Proof {
+        parent: Hash,
+        proof: Proof,
+    },
+    /// A job starts by asking the AI node for a key made for it alone.
+    AskKey {
+        worker: Hash,
+        id: u64,
+    },
+    Key {
+        id: u64,
+        key: Box<JobKey>,
+    },
     Job {
         worker: Hash,
         id: u64,
@@ -69,6 +84,12 @@ pub enum Msg {
         notes: Vec<Note>,
         spent: Vec<Hash>,
     },
+    /// The newest block's header.
+    AskTip,
+    Newest(Option<Header>),
+    /// Is this hash on the chain, and in which block?
+    AskNote(Hash),
+    Noted(Option<u64>),
     AskMiners,
     /// Public identities and how many blocks each has mined, most first.
     Miners(Vec<(Hash, u64)>),
@@ -105,6 +126,8 @@ pub struct Node {
     pub endpoint: Arc<Endpoint>,
     queue: Option<SyncSender<(ConnId, u64, crate::ai::Job)>>,
     waiting: Arc<AtomicUsize>,
+    /// Receipts that should go on the chain.
+    receipts: Arc<Mutex<Vec<Hash>>>,
     stop: AtomicBool,
 }
 
@@ -162,14 +185,22 @@ impl Node {
             endpoint,
             queue: brain.is_some().then_some(queue),
             waiting: Arc::default(),
+            receipts: Arc::default(),
             stop: AtomicBool::new(false),
         });
         if let Some((brain, model, signer)) = brain {
             let (ep, waiting) = (node.endpoint.clone(), node.waiting.clone());
+            let receipts = node.receipts.clone();
             std::thread::spawn(move || {
                 while let Ok((conn, id, job)) = jobs.recv() {
                     let job: crate::ai::Job = job;
-                    let blob = job.reply(brain.answer(&job.prompt), &model, &signer);
+                    let (blob, receipt) = job.reply(brain.answer(&job.prompt), &model, &signer);
+                    drop(job); // and with it the last key that could open it
+                    let mut r = receipts.lock().unwrap();
+                    if r.len() < MAX_RECEIPTS {
+                        r.extend(receipt);
+                    }
+                    drop(r);
                     ep.send(conn, &Msg::Answer { id, blob }.bytes());
                     waiting.fetch_sub(1, Ordering::Relaxed);
                 }
@@ -266,7 +297,7 @@ impl Node {
         }
     }
     fn offer(&self, c: &mut Core) -> R<()> {
-        let o = c.worker.as_mut().ok_or("no worker")?.offer()?;
+        let o = c.worker.as_ref().ok_or("no worker")?.offer()?;
         c.offers.insert(o.worker(), (o.clone(), None));
         self.flood(c, &Msg::Offer(Box::new(o)), None);
         Ok(())
@@ -340,17 +371,38 @@ impl Node {
                 self.flood(c, &Msg::Offer(o.clone()), Some(from));
                 c.offers.insert(w, (*o, Some(from)));
             }
-            Msg::Job { worker, id, blob } => self.job(c, from, worker, id, blob),
-            Msg::Answer { id, blob } => {
-                if let Some(j) = c.jobs.remove(&id) {
-                    if j.to == from {
-                        self.endpoint
-                            .send(j.from, &Msg::Answer { id: j.id, blob }.bytes());
-                    } else {
-                        c.jobs.insert(id, j);
-                    }
+            Msg::Proof { parent, proof } => {
+                self.prove(c, parent, proof, Some(from))?;
+            }
+            Msg::AskKey { worker, id } => {
+                if let Some((_, None)) = c.offers.get(&worker) {
+                    let key = c.worker.as_mut().ok_or("no worker")?.job_key();
+                    reply(match key {
+                        Ok(k) => Msg::Key {
+                            id,
+                            key: Box::new(k),
+                        },
+                        Err(e) => Msg::Error(e),
+                    });
+                } else {
+                    self.pass_on(c, from, worker, id, |id| Msg::AskKey { worker, id });
                 }
             }
+            Msg::Key { id, key } => {
+                if let Some(j) = Self::back(c, from, id) {
+                    self.endpoint
+                        .send(j.from, &Msg::Key { id: j.id, key }.bytes());
+                }
+            }
+            Msg::Job { worker, id, blob } => self.job(c, from, worker, id, blob),
+            Msg::Answer { id, blob } => {
+                if let Some(j) = Self::back(c, from, id) {
+                    self.endpoint
+                        .send(j.from, &Msg::Answer { id: j.id, blob }.bytes());
+                }
+            }
+            Msg::AskTip => reply(Msg::Newest(c.ledger.header().cloned())),
+            Msg::AskNote(n) => reply(Msg::Noted(c.ledger.state().noted(&n))),
             Msg::AskLocks(ls) => {
                 if ls.len() > MAX_ASK {
                     return Err("too many locks".into());
@@ -395,12 +447,25 @@ impl Node {
         }
         Ok(())
     }
+    /// Check a proof, keep it for the next block and tell the others.
+    fn prove(&self, c: &mut Core, parent: Hash, proof: Proof, from: Option<ConnId>) -> R<()> {
+        if c.ledger.prove(parent, proof, &mut c.pow)? {
+            self.flood(c, &Msg::Proof { parent, proof }, from);
+        }
+        Ok(())
+    }
+    /// The asker behind a relayed question, if the answer comes from the right side.
+    fn back(c: &mut Core, from: ConnId, id: u64) -> Option<Route> {
+        if c.jobs.get(&id)?.to != from {
+            return None;
+        }
+        c.jobs.remove(&id)
+    }
     fn job(&self, c: &mut Core, from: ConnId, worker: Hash, id: u64, blob: Vec<u8>) {
         let refuse = |e: &str| {
             self.endpoint.send(from, &Msg::Error(e.into()).bytes());
         };
-        let to = match c.offers.get(&worker) {
-            None => return refuse("no such AI node"),
+        match c.offers.get(&worker) {
             Some((_, None)) => {
                 // It's ours. Payment is checked and passed on before any work happens.
                 let Core {
@@ -439,13 +504,28 @@ impl Node {
                     }
                     (r, _) => {
                         let e = r.err().unwrap_or_else(|| "no AI here".into());
-                        let blob = job.reply(Err(e), &model, &signer);
+                        let (blob, _) = job.reply(Err(e), &model, &signer);
                         self.endpoint.send(from, &Msg::Answer { id, blob }.bytes());
                     }
                 }
-                return;
             }
-            Some((_, Some(to))) => *to,
+            _ => self.pass_on(c, from, worker, id, |id| Msg::Job { worker, id, blob }),
+        }
+    }
+    /// Hand a question to the next node on the way to `worker`.
+    fn pass_on(
+        &self,
+        c: &mut Core,
+        from: ConnId,
+        worker: Hash,
+        id: u64,
+        ask: impl FnOnce(u64) -> Msg,
+    ) {
+        let refuse = |e: &str| {
+            self.endpoint.send(from, &Msg::Error(e.into()).bytes());
+        };
+        let Some(&(_, Some(to))) = c.offers.get(&worker) else {
+            return refuse("no such AI node");
         };
         if to == from || c.jobs.len() >= MAX_JOBS {
             return refuse("can't pass this job on right now");
@@ -461,15 +541,7 @@ impl Node {
                 at: Instant::now(),
             },
         );
-        if !self.endpoint.send(
-            to,
-            &Msg::Job {
-                worker,
-                id: mine,
-                blob,
-            }
-            .bytes(),
-        ) {
+        if !self.endpoint.send(to, &ask(mine).bytes()) {
             c.jobs.remove(&mine);
             refuse("the way to that AI node is down");
         }
@@ -485,48 +557,121 @@ impl Node {
                 }
             }
         }
+        if r == Added::Side {
+            // It came second, but the work was real: pay it as a share. This
+            // does nothing if it belongs to an older round.
+            self.prove(c, b.header.prev, Proof::Share(Share::from(&b.header)), None)?;
+        }
         Ok(r)
     }
-    /// Mine to a lock until the node stops, signing each block with the node's
-    /// public identity. Uses one thread and RandomX light mode.
+    /// Mine to a lock until the node stops. See `work`.
     pub fn mine(self: &Arc<Self>, miner: Hash, signer: qoin_crypto::Secret) -> R<()> {
-        let by = crate::identity(&qoin_crypto::public(qoin_crypto::ML, &signer)?);
+        self.work(Some((miner, signer)), None)
+    }
+    /// Mine, check tapes as an Icelinker, or both, each paid to its own lock.
+    /// Blocks are signed with the node's public identity. One thread and
+    /// RandomX light mode. A node that does both tries 80% to mine and 20% to
+    /// check, and an AI node stops checking while it has prompts to answer.
+    pub fn work(
+        self: &Arc<Self>,
+        mine: Option<(Hash, qoin_crypto::Secret)>,
+        check: Option<Hash>,
+    ) -> R<()> {
+        let mine = match mine {
+            Some((lock, signer)) => {
+                let by = crate::identity(&qoin_crypto::public(qoin_crypto::ML, &signer)?);
+                Some((lock, by, signer))
+            }
+            None => None,
+        };
         let node = self.clone();
         std::thread::spawn(move || {
-            let mut pow = Pow::default();
-            while !node.stop.load(Ordering::Relaxed) {
-                let mut b = node.core.lock().unwrap().ledger.template(miner, by, now());
-                b.header.nonce = crate::ai::job_id();
-                let since = Instant::now();
-                // Take a new template now and then, for new payments and a current clock.
-                while since.elapsed() < Duration::from_secs(5) && !node.stop.load(Ordering::Relaxed)
-                {
-                    match pow.digest(&b.header) {
-                        Ok(h) if h <= b.header.target => {
-                            if let Err(e) = b.sign(&signer) {
-                                eprintln!("mining stopped: {e}");
-                                return;
-                            }
-                            let mut c = node.core.lock().unwrap();
-                            if matches!(node.take(&mut c, b.clone()), Ok(Added::Tip)) {
-                                node.endpoint.tune(&b.header.id());
-                                node.flood(&c, &Msg::Blocks(vec![b.clone()]), None);
-                            }
-                            break;
-                        }
-                        Ok(_) => b.header.nonce = b.header.nonce.wrapping_add(1),
-                        Err(e) => {
-                            eprintln!("mining stopped: {e}");
-                            return;
-                        }
-                    }
-                    if node.core.lock().unwrap().ledger.tip() != b.header.prev {
-                        break;
-                    }
-                }
+            if let Err(e) = node.working(mine, check) {
+                eprintln!("mining and checking stopped: {e}");
             }
         });
         Ok(())
+    }
+    fn working(
+        &self,
+        mine: Option<(Hash, Hash, qoin_crypto::Secret)>,
+        check: Option<Hash>,
+    ) -> R<()> {
+        let mut pow = Pow::default();
+        while !self.stop.load(Ordering::Relaxed) {
+            let (mut block, round) = {
+                let c = self.core.lock().unwrap();
+                let block = mine
+                    .as_ref()
+                    .map(|(lock, by, _)| c.ledger.template(*lock, *by, now()));
+                let round = c.ledger.round(c.ledger.tip()).ok_or("no tip")?;
+                (block, round)
+            };
+            if let Some(b) = &mut block {
+                b.header.nonce = crate::ai::job_id();
+            }
+            let mut tape = check.filter(|_| round.tape.is_some()).map(|owner| Check {
+                owner,
+                note: self.receipt(),
+                nonce: crate::ai::job_id(),
+            });
+            let mut turn = 0u32;
+            let since = Instant::now();
+            // Look again now and then, for new payments, proofs and a current clock.
+            while since.elapsed() < Duration::from_secs(5) && !self.stop.load(Ordering::Relaxed) {
+                turn += 1;
+                let checking = tape.is_some() && (block.is_none() || turn.is_multiple_of(5));
+                if checking {
+                    let k = tape.as_mut().expect("just looked");
+                    if self.waiting.load(Ordering::Relaxed) > 0 {
+                        std::thread::sleep(Duration::from_millis(20));
+                    } else {
+                        k.nonce = k.nonce.wrapping_add(1);
+                        if round.draw(&pow.check(&round, k)?).is_some() {
+                            let mut c = self.core.lock().unwrap();
+                            self.prove(&mut c, round.parent, Proof::Check(*k), None)?;
+                            k.note = self.receipt_from(&c);
+                        }
+                    }
+                } else if let Some(b) = &mut block {
+                    b.header.nonce = b.header.nonce.wrapping_add(1);
+                    let digest = pow.digest(&b.header)?;
+                    if digest <= b.header.target {
+                        b.sign(&mine.as_ref().expect("we have a template").2)?;
+                        let mut c = self.core.lock().unwrap();
+                        if matches!(self.take(&mut c, b.clone()), Ok(Added::Tip)) {
+                            self.endpoint.tune(&b.header.id());
+                            self.flood(&c, &Msg::Blocks(vec![b.clone()]), None);
+                        }
+                        break;
+                    }
+                    if round.draw(&digest).is_some() {
+                        let mut c = self.core.lock().unwrap();
+                        let share = Proof::Share(Share::from(&b.header));
+                        self.prove(&mut c, round.parent, share, None)?;
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                if self.core.lock().unwrap().ledger.tip() != round.parent {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// The next AI receipt that isn't on the chain yet, or zeros.
+    fn receipt(&self) -> Hash {
+        self.receipt_from(&self.core.lock().unwrap())
+    }
+    fn receipt_from(&self, c: &Core) -> Hash {
+        let mut r = self.receipts.lock().unwrap();
+        r.retain(|x| c.ledger.state().noted(x).is_none());
+        // Take turns, so that one lost proof doesn't hold up the rest.
+        if !r.is_empty() {
+            r.rotate_left(1);
+        }
+        r.last().copied().unwrap_or_default()
     }
 }
 
@@ -661,7 +806,33 @@ impl Client {
         })?;
         Ok(v.into_iter().filter(|o| o.check().is_ok()).collect())
     }
-    pub fn ask(&self, worker: Hash, p: &crate::ai::Pending) -> R<String> {
+    pub fn newest(&self) -> R<Option<Header>> {
+        self.call(&Msg::AskTip, Duration::from_secs(20), |m| match m {
+            Msg::Newest(h) => Some(Ok(h)),
+            _ => None,
+        })
+    }
+    /// The block that holds an AI receipt, as this node sees it.
+    pub fn noted(&self, note: Hash) -> R<Option<u64>> {
+        self.call(&Msg::AskNote(note), Duration::from_secs(20), |m| match m {
+            Msg::Noted(h) => Some(Ok(h)),
+            _ => None,
+        })
+    }
+    /// A key for one job. `ai::ask` checks that it is really the AI node's.
+    pub fn job_key(&self, worker: Hash) -> R<JobKey> {
+        let id = crate::ai::job_id();
+        self.call(
+            &Msg::AskKey { worker, id },
+            Duration::from_secs(30),
+            |m| match m {
+                Msg::Key { id: i, key } if i == id => Some(Ok(*key)),
+                _ => None,
+            },
+        )
+    }
+    /// The answer and its receipt.
+    pub fn ask(&self, worker: Hash, p: &crate::ai::Pending) -> R<(String, Hash)> {
         let id = crate::ai::job_id();
         self.call(
             &Msg::Job {
