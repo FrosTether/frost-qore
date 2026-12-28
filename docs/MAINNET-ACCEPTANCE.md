@@ -17,7 +17,7 @@ Two nodes with separate empty stores agree on the network id, genesis, ledger an
 ## What blocks mainnet
 
 1. **The pinned genesis is refused.** `scripts/rc-genesis.hex` names suite `0x0101` (ML-DSA-65). Consensus has accepted only `0x0104` (ML-DSA-87) since commit `1e643c1`, so `qoin-node DATA PORT QOIN-RC` exits with "header or Merkle mismatch". The mainnet network id also still ends in `/0101`. `scripts/test-mainnet-rc.py` fails for the same reason.
-2. **Old blocks are cheap to replace.** A block must come at least 300 s after its parent, and ASERT also aims for 300 s from genesis. The chain can be on time or late, never early, so difficulty can never rise above its starting value of about 8 hashes, however many people mine. In this test 350 to 520 hashes (four runs) on one CPU core replaced 62 blocks and undid a confirmed payment. See "Difficulty only goes down" in [TIMESTAMPS.md](TIMESTAMPS.md).
+2. **Old blocks are cheap to replace.** A block must come at least 300 s after its parent, and ASERT also aims for 300 s from genesis. The chain can be on time or late, never early, so difficulty can never rise above its starting value of about 8 hashes, however many people mine. In this test 350 to 520 hashes (four runs) on one CPU core replaced 62 blocks and undid a confirmed payment. See "Difficulty only goes down" in [TIMESTAMPS.md](TIMESTAMPS.md). The catch-up rule suggested there ("never ahead of genesis + 300 s × height") would let difficulty recover, but still never rise above the start. That needs blocks that can arrive early, or an ASERT target longer than the minimum gap.
 
 ## Rules compared with the December 26 directive
 
