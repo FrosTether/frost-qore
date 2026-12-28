@@ -1029,6 +1029,7 @@ dependencies = [
  "p3-symmetric",
  "p3-uni-stark",
  "postcard",
+ "qoin-consensus",
  "qoin-crypto",
  "qoin-pow",
  "qoin-primitives",
@@ -1038,6 +1039,7 @@ dependencies = [
  "scrypt",
  "serde_json",
  "sha2",
+ "sha3",
  "x25519-dalek",
  "zeroize",
 ]

@@ -7,6 +7,8 @@
 //! * `opus`: real Opus packets that carry sealed bytes in their padding.
 //! * `link`: node-to-node links made of those packets, at a constant rate.
 //! * `sound`: every payment and block as a tune that holds its hash.
+//! * `tape`: the solfeggio tape of each mining round, and its two sides.
+//! * `speed`: which Frozen AI model a device can run.
 //! * `scrub`: swaps identifying details for stand-ins before a prompt leaves the device.
 //! * `ai`: sealed AI jobs, relayed so that no single node sees both who and what.
 pub mod ai;
@@ -20,6 +22,8 @@ pub mod proof;
 pub mod scrub;
 pub mod seal;
 pub mod sound;
+pub mod speed;
+pub mod tape;
 pub mod wallet;
 
 pub use qoin_primitives::{hash, Hash};
