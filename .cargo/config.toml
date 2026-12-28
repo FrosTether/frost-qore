@@ -9,3 +9,9 @@ opt-level = 3
 opt-level = 3
 [profile.test.package.qoin-primitives]
 opt-level = 3
+[profile.test.package.flacenc]
+opt-level = 3
+[profile.test.package.claxon]
+opt-level = 3
+[profile.test.package.qoin-soundform]
+opt-level = 3
