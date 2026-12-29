@@ -5,6 +5,7 @@
 //! or the FrostHum listen gateway), and seals the reply. The identity file is
 //! made on first run (mode 0600); its fingerprint goes in client addresses:
 //! fotr://HOST:PORT#FINGERPRINT. Every connection has fresh keys.
+mod rehearsal_gate;
 use qoin_fotr::{accept, Identity};
 use std::{fs, io::Write, net::{TcpListener, TcpStream}, os::unix::fs::OpenOptionsExt, path::Path, thread, time::Duration};
 
@@ -32,8 +33,16 @@ fn serve(s: TcpStream, id: &Identity, upstream: u16) -> Result<(), String> {
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
+    if a.len() == 3 && a[1] == "--init-rehearsal-identity" {
+        let id = qoin_p2p::rehearsal::create_identity(Path::new(&a[2]))?;
+        println!("rehearsal peer fingerprint={}", id.public().fingerprint());
+        return Ok(());
+    }
+    if a.len() == 6 && a[1] == "--rehearsal" {
+        return rehearsal_gate::run(Path::new(&a[2]), &a[3], a[4].parse().map_err(|_| "upstream port")?, &a[5]);
+    }
     if a.len() != 4 {
-        return Err("fotrgate IDENTITY_FILE LISTEN_ADDR UPSTREAM_PORT".into());
+        return Err("fotrgate IDENTITY_FILE LISTEN_ADDR UPSTREAM_PORT | --init-rehearsal-identity FILE | --rehearsal IDENTITY_FILE LOOPBACK_ADDR UPSTREAM_PORT ALLOWLIST".into());
     }
     let id: &'static Identity = Box::leak(Box::new(identity(Path::new(&a[1]))?));
     let upstream: u16 = a[3].parse().map_err(|_| "upstream port")?;

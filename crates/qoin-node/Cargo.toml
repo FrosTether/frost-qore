@@ -11,3 +11,6 @@ qoin-consensus = {path="../../crates/qoin-consensus"}
 qoin-primitives = {path="../../crates/qoin-primitives"}
 qoin-pow = {path="../../crates/qoin-pow"}
 qoin-p2p = {path="../../crates/qoin-p2p"}
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

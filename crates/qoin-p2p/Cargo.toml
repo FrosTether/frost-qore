@@ -9,3 +9,8 @@ rust-version = "1.85"
 hex.workspace = true
 qoin-primitives = {path="../../crates/qoin-primitives"}
 qoin-fotr = {path="../../crates/qoin-fotr"}
+
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

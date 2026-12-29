@@ -1,5 +1,7 @@
 //! Length-prefixed QDEV messages. The node's loopback port takes every
 //! command; its optional public port takes only read, relay and share commands.
+
+pub mod rehearsal;
 use std::{
     io::{ErrorKind, Read, Result, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},

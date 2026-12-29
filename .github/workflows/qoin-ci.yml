@@ -28,6 +28,8 @@ jobs:
         run: cargo test --locked --release --workspace --features frostweaver/desktop -- --test-threads=1
       - name: Compile release binaries
         run: cargo build --locked --release --workspace --features frostweaver/desktop
+      - name: Authenticated loopback rehearsal peer integration
+        run: /usr/bin/python3 scripts/test-auth-rehearsal.py target/release
       - name: Independent Python waveform verification
         run: |
           /usr/bin/python3 scripts/test-frostnote.py
