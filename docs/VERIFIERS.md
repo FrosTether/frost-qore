@@ -1,6 +1,6 @@
 # Icelinker (verifier) rewards on OM-REHEARSAL
 
-20% of each block goes to icelinkers: nodes that rebuild a block's five-minute sine and prove it. The other 80% goes to listeners' mining shares. Leaving a node switched on earns nothing.
+20% of each block goes to icelinkers: nodes that rebuild a block's five-minute sine and prove it. 65% goes to mining shares, and 15% is held for AI training and audits ([FAIR-LAUNCH.md](FAIR-LAUNCH.md)). Leaving a node switched on earns nothing.
 
 ## The proof
 
@@ -18,7 +18,7 @@ A block's contents are fixed before its five minutes start. So the shares and pr
 
 ## The split
 
-The 20% is split in proportion to proofs found over the last 12 blocks, like the 80%.
+The 20% is split in proportion to proofs found over the last 12 blocks, like the miners' 65%.
 
 - One address with ten proofs earns what ten addresses with one proof each earn. Extra identities gain nothing.
 - A miner who leaves icelinkers out does not get their 20%. It still goes to the icelinkers of the last 12 blocks. The miner gets it only when none of those blocks has a proof.

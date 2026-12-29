@@ -16,7 +16,7 @@ import wave
 
 from frostnote import H, audit, carrier, rpc
 
-RULES = b"fair-launch-v3/sine-window-288/frostsync40/genesis-tone-2"
+RULES = b"fair-launch-v5/split-65-20-10-5/payout-3-of-5/sine-window-288/frostsync40/genesis-tone-2"
 
 
 def network(charter):

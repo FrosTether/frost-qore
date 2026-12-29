@@ -9,6 +9,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.widget.*;
 import android.content.*;
 import android.content.ClipboardManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.hardware.biometrics.BiometricManager.Authenticators;
 import android.net.Uri;
 import android.text.*;
 import android.media.*;
@@ -18,13 +20,25 @@ import java.util.concurrent.*;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import javax.crypto.Cipher;
 
 public final class MainActivity extends Activity {
     private static final ExecutorService IO=Executors.newSingleThreadExecutor(r -> new Thread(null, r, "Frost-qore", 8388608L));
     private static final int SAVE_LOCAL=12,SAVE=13, IMPORT=14, CHECK=15;
+    /** Modes that use the phone key, and the two Recovery Key file requests. */
+    private static final int PHONE_CREATE=20, PHONE_OPEN=21, PHONE_ENROLL=22, SAVE_KEY=23, PICK_KEY=24;
+    /** Copies a wallet without a passphrase still needs before its address is shown. */
+    private static final int NEED_KEY=1, NEED_BACKUP=2;
     private static final int FG=0xfff2f7fb, DIM=0xffafc3cf, CYAN=0xff47edfa, GOLD=0xffffc174, PANEL=0xff101b23;
     private LinearLayout page;
     private Vault vault;
+    private PhoneKey phone;
+    private CancellationSignal prompt;
+    /** Work that needs the app in front again after a file picker closes. */
+    private Runnable resumed;
+    /** The form a Recovery Key file was picked for. */
+    private int keyMode=-1;
+    private Uri keyUri;
     private String primary;
     private EditText first,again;
     private AudioTrack sound;
@@ -40,6 +54,7 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
         vault=new Vault(getNoBackupFilesDir());
+        phone=new PhoneKey(this,getNoBackupFilesDir());
         ask(getIntent());
         home("");
     }
@@ -57,8 +72,13 @@ public final class MainActivity extends Activity {
         weaver=null;
         try{startActivity(i);}catch(ActivityNotFoundException e){home("FrostWeaver isn't installed.");}
     }
-    @Override protected void onResume(){super.onResume();active=true;}
+    @Override protected void onResume(){
+        super.onResume();active=true;
+        Runnable next=resumed;resumed=null;
+        if(next!=null)next.run();
+    }
     @Override protected void onPause(){
+        if(prompt!=null)prompt.cancel();
         active=false; epoch++; stopTone(); clear(); primary=null;
         handler.removeCallbacks(expire);
         if(!busy)home("");
@@ -155,12 +175,18 @@ public final class MainActivity extends Activity {
         txt("voluntaryistj.qoin.me",19,CYAN,4);
         note("Local profile  ·  Name registration pending");
         if(exists){
-            action("Unlock wallet",true,()->form(0,null));
+            boolean ready=phone.exists();
+            if(needs()!=0)txt("Setup isn't finished. Unlock and save your Recovery Key and backup. If this phone is lost first, the wallet is gone.",16,GOLD,12);
+            if(ready)action("Unlock with this phone",true,()->usePhone(PHONE_OPEN,null,null));
+            action("Unlock wallet",!ready,()->form(0,null));
+            if(!ready)action("Set up phone unlock",false,()->form(PHONE_ENROLL,null));
             action("Verify a backup",false,()->picker(CHECK));
             note("Keep a verified .qme backup before removing the app or clearing its data.");
         }else{
             note("Create a wallet and signed birth record on this phone. No funds or live registration.");
-            action("Create wallet + QNA",true,()->form(1,null));
+            action("Create with this phone",true,()->usePhone(PHONE_CREATE,null,null));
+            note("No passphrase, seed words or account. Your fingerprint or screen lock opens it, and a Recovery Key file brings it back if you lose the phone.");
+            action("Create with a passphrase",false,()->form(1,null));
             action("Restore from Drive or device",false,()->picker(IMPORT));
         }
         action("FrostQore settings",false,this::nodeSettings);
@@ -202,26 +228,29 @@ public final class MainActivity extends Activity {
     void form(int mode,Uri uri){
         start();timer();
         boolean create=mode==1;
-        title(create?"Protect your keys":mode==IMPORT?"Restore wallet":mode==CHECK?"Verify backup":"Unlock wallet");
-        note(create?"Use at least 16 characters. Choose a long, unique passphrase and keep it separate from the backup. There is no reset.":"Enter the passphrase you chose when you created this wallet.");
+        title(create?"Protect your keys":mode==IMPORT?"Restore wallet":mode==CHECK?"Verify backup":mode==PHONE_ENROLL?"Set up phone unlock":"Unlock wallet");
+        note(create?"Use at least 16 characters. Choose a long, unique passphrase and keep it separate from the backup. There is no reset.":"Enter your passphrase, or use the Recovery Key file if you made this wallet without one.");
         first=password("Passphrase");
         if(create)again=password("Repeat passphrase");
         TextView error=txt("",15,GOLD,6);
-        action(create?"Generate keys":mode==IMPORT?"Restore":mode==CHECK?"Verify backup":"Unlock",true,()->{
+        action(create?"Generate keys":mode==IMPORT?"Restore":mode==CHECK?"Verify backup":mode==PHONE_ENROLL?"Continue":"Unlock",true,()->{
             if(first.length()<16 || TextUtils.getTrimmedLength(first.getText())<16){error.setText("Use at least 16 characters, excluding outer spaces.");return;}
             if(create && !TextUtils.equals(first.getText(),again.getText())){error.setText("The passphrases differ. Try again.");return;}
             byte[] pass=encode(first.getText());
-            run(mode,uri,pass);
+            run(mode,uri,pass,null);
         });
+        if(!create)action("Use Recovery Key file",false,()->{keyMode=mode;keyUri=uri;picker(PICK_KEY);});
         action("Cancel",false,()->home(""));
         if(create)note("After creation, save your encrypted backup and verify it by selecting the saved file.");
     }
     void picker(int op){
         try{
-            Intent i=new Intent((op==SAVE||op==SAVE_LOCAL)?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);i.setType((op==SAVE||op==SAVE_LOCAL)?"application/octet-stream":"*/*");
-            if(op==SAVE_LOCAL)i.putExtra(Intent.EXTRA_LOCAL_ONLY,true);
-            if(op==SAVE||op==SAVE_LOCAL)i.putExtra(Intent.EXTRA_TITLE,"FrostQoin-"+primary.substring(0,8)+".qme");
+            boolean save=op==SAVE||op==SAVE_LOCAL||op==SAVE_KEY;
+            Intent i=new Intent(save?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);i.setType(save?"application/octet-stream":"*/*");
+            // Keep the Recovery Key off cloud drives, where the backup may sit.
+            if(op==SAVE_LOCAL||op==SAVE_KEY)i.putExtra(Intent.EXTRA_LOCAL_ONLY,true);
+            if(save)i.putExtra(Intent.EXTRA_TITLE,"FrostQoin-"+primary.substring(0,8)+(op==SAVE_KEY?".qkey":".qme"));
             startActivityForResult(i,op);
         }catch(Exception e){home("No compatible document picker was found.");}
     }
@@ -230,17 +259,112 @@ public final class MainActivity extends Activity {
         if(result!=RESULT_OK||data==null||data.getData()==null){home("File selection cancelled.");return;}
         Uri u=data.getData();
         if(!"content".equals(u.getScheme())){home("Choose a document in Files or Drive.");return;}
-        if(op==SAVE||op==SAVE_LOCAL)run(op,u,null);
+        if(op==SAVE||op==SAVE_LOCAL)run(SAVE,u,null,null);
+        else if(op==SAVE_KEY)resumed=()->usePhone(SAVE_KEY,u,null);
+        else if(op==PICK_KEY){
+            int mode=keyMode;Uri target=keyUri;keyMode=-1;keyUri=null;
+            if(mode<0)home("Start again, then choose your Recovery Key file.");
+            else run(mode,target,null,u);
+        }
         else if(op==CHECK||op==IMPORT)form(op,u);
     }
-    void run(int mode,Uri uri,byte[] pass){
+    int needs(){return getSharedPreferences("phone",MODE_PRIVATE).getInt("needs",0);}
+    void needs(int value){getSharedPreferences("phone",MODE_PRIVATE).edit().putInt("needs",value).commit();}
+    void failed(String problem){busy=false;if(!isDestroyed()&&!isFinishing())home(problem);}
+
+    /**
+     * Ask for a fingerprint or screen lock, then use the phone key once.
+     * secret is only for PHONE_ENROLL, and is wiped here.
+     */
+    void usePhone(int mode,Uri uri,byte[] secret){
+        busy=true;int ticket=epoch;start();
+        title("Confirm it's you");
+        IO.execute(()->{
+            String problem=null;Cipher made=null;byte[] sealed=null;byte how=0;
+            try{
+                if(mode==PHONE_CREATE||mode==PHONE_ENROLL){
+                    if(mode==PHONE_CREATE&&vault.vault.exists())throw new Vault.Problem("Wallet already present. Unlock it to continue.");
+                    how=phone.method();made=phone.sealer(how);
+                }else{sealed=phone.load();how=sealed[8];made=phone.opener(sealed);}
+            }catch(Vault.Problem e){problem=e.getMessage();}
+            catch(Exception e){problem="F42 · This phone's key store did not respond. Try again, or use your Recovery Key or passphrase.";}
+            final String err=problem;final Cipher cipher=made;final byte[] blob=sealed;final byte method=how;
+            runOnUiThread(()->{
+                if(err!=null||ticket!=epoch||!active){wipe(secret);failed(err!=null?err:"Locked.");return;}
+                BiometricPrompt.Builder b=new BiometricPrompt.Builder(this).setTitle("Qoin.me")
+                    .setSubtitle(mode==PHONE_CREATE?"Create your wallet key":mode==PHONE_ENROLL?"Turn on phone unlock":mode==SAVE_KEY?"Save your Recovery Key":"Unlock your wallet");
+                if(method==KeyFile.BIOMETRIC)b.setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG)
+                    .setNegativeButton("Cancel",getMainExecutor(),(d,w)->{wipe(secret);failed("Cancelled.");});
+                else b.setAllowedAuthenticators(Authenticators.DEVICE_CREDENTIAL);
+                prompt=new CancellationSignal();
+                b.build().authenticate(new BiometricPrompt.CryptoObject(cipher),prompt,getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){
+                    @Override public void onAuthenticationError(int code,CharSequence text){prompt=null;wipe(secret);failed("Not confirmed. "+text);}
+                    @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r){
+                        prompt=null;finishPhone(mode,uri,secret,r.getCryptoObject().getCipher(),method,blob,ticket);
+                    }
+                });
+            });
+        });
+    }
+    static void wipe(byte[] b){if(b!=null)Arrays.fill(b,(byte)0);}
+    void finishPhone(int mode,Uri uri,byte[] given,Cipher cipher,byte method,byte[] blob,int ticket){
+        start();
+        title(mode==PHONE_CREATE?"Creating keys…":mode==SAVE_KEY?"Saving Recovery Key…":"Checking keys…");
+        note("Keep Qoin.me open. This may take a few seconds.");
+        IO.execute(()->{
+            String problem=null;String[] locks=null;byte[] secret=given;
+            try{
+                if(mode==PHONE_CREATE){
+                    secret=KeyFile.create();
+                    // The sealed copy goes first, so a wallet can never exist without a way in.
+                    phone.save(KeyFile.seal(cipher,method,secret));
+                    needs(NEED_KEY|NEED_BACKUP);
+                    try{locks=vault.create(secret);}
+                    finally{if(!vault.vault.exists()){phone.forget();needs(0);}}
+                }else if(mode==PHONE_ENROLL)phone.save(KeyFile.seal(cipher,method,secret));
+                else{
+                    secret=KeyFile.open(cipher,blob);
+                    if(mode==PHONE_OPEN)locks=vault.open(secret);
+                    else{
+                        if(!KeyFile.valid(secret))throw new Vault.Problem("This wallet uses your passphrase, so it has no Recovery Key.");
+                        try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){
+                            if(out==null)throw new IOException();
+                            out.write(secret);out.write('\n');out.flush();
+                        }
+                        byte[] back=KeyFile.read(getContentResolver().openInputStream(uri));
+                        boolean same=MessageDigest.isEqual(secret,back);wipe(back);
+                        if(!same)throw new IOException();
+                        needs(needs()&~NEED_KEY);
+                    }
+                }
+            }catch(Vault.Problem e){problem=e.getMessage();}
+            catch(OutOfMemoryError e){problem="F30 · Insufficient memory. Close other apps, then try again.";}
+            catch(Exception e){problem=mode==SAVE_KEY?"Could not confirm the saved Recovery Key. Save it again somewhere else.":"F43 · This phone's key could not be used. Try again, or use your Recovery Key or passphrase.";}
+            finally{wipe(secret);}
+            final String err=problem;final String[] result=locks;
+            runOnUiThread(()->{
+                busy=false;
+                if(isDestroyed()||isFinishing())return;
+                if(err!=null)home(err);
+                else if(ticket!=epoch||!active)home("Locked. Check the wallet before continuing.");
+                else if(mode==PHONE_ENROLL)home("Phone unlock is on.");
+                else if(mode==SAVE_KEY)home(needs()==0?"Recovery Key saved and read back. Keep it apart from the .qme backup.":"Recovery Key saved and read back. Unlock again to save your backup.");
+                else details(result,mode==PHONE_CREATE?1:0);
+            });
+        });
+    }
+    /** key, when set, is a Recovery Key file to read in place of a typed passphrase. */
+    void run(int mode,Uri uri,byte[] typed,Uri key){
         busy=true;int ticket=epoch;start();
         title(mode==SAVE?"Saving backup…":mode==1?"Creating keys…":"Checking keys…");
         note("Keep Qoin.me open. This may take a few seconds.");
         IO.execute(()->{
             String[] locks=null;
             String problem=null;
+            byte[] pass=typed;
+            boolean keep=false;
             try {
+                if(key!=null)pass=KeyFile.read(getContentResolver().openInputStream(key));
                 if(mode==SAVE){
                     byte[] encrypted=vault.load();
                     try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){
@@ -248,8 +372,9 @@ public final class MainActivity extends Activity {
                         out.write(encrypted);out.flush();
                     }
                     if(!MessageDigest.isEqual(encrypted,Vault.read(getContentResolver().openInputStream(uri))))throw new IOException();
+                    needs(needs()&~NEED_BACKUP);
                 }else if(mode==1)locks=vault.create(pass);
-                else if(mode==0)locks=vault.open(pass);
+                else if(mode==0||mode==PHONE_ENROLL){locks=vault.open(pass);keep=mode==PHONE_ENROLL;}
                 else locks=vault.importOrVerify(getContentResolver().openInputStream(uri),pass,mode==CHECK);
             }catch(Vault.Problem e){
                 problem=e.getMessage();
@@ -257,21 +382,24 @@ public final class MainActivity extends Activity {
                 problem="F30 · Insufficient memory. Close other apps, then try again.";
             }catch(Exception e){
                 problem=mode==SAVE?"Could not confirm the saved copy. Select the saved file to verify it, or save a fresh copy locally.":mode==1?"F31 · Creation interrupted. Check for an existing wallet before retrying.":mode==CHECK?"Verification failed. Check the file and passphrase.":mode==IMPORT?"Restore failed. Select an original mainnet .qme file and check the passphrase.":"Unlock failed. Check the passphrase and wallet file.";
-            }finally{if(pass!=null)Arrays.fill(pass,(byte)0);}
+            }finally{if(!keep)wipe(pass);}
+            final byte[] kept=keep?pass:null;
             final String err=problem;
             final String[] result=locks;
             runOnUiThread(()->{
                 busy=false;
-                if(isDestroyed()||isFinishing())return;
-                if(ticket!=epoch || !active){home("Locked. Check the wallet before continuing.");return;}
+                if(isDestroyed()||isFinishing()){wipe(kept);return;}
+                if(ticket!=epoch || !active){wipe(kept);home("Locked. Check the wallet before continuing.");return;}
                 if(err!=null)home(err);
                 else if(mode==SAVE)home("Saved and read back. Tap Verify a backup and select the saved .qme file.");
+                else if(kept!=null)usePhone(PHONE_ENROLL,null,kept);
                 else details(result,mode);
             });
         });
     }
     void details(String[] locks,int mode){
         start();primary=locks[0];timer();
+        if(needs()!=0&&phone.holdsRecoveryKey()){finishSetup();return;}
         title(mode==CHECK?"Backup verified":mode==IMPORT?"Wallet restored":mode==1?"Wallet created":"FrostQoin wallet");
         if(weaver!=null){
             note("FrostWeaver wants to pay your mining rewards to this wallet. It gets your public address only, never your keys.");
@@ -291,6 +419,7 @@ public final class MainActivity extends Activity {
         action("Back up to Google Drive",true,()->picker(SAVE));
         note("Choose Drive in the file picker. Check the upload in Drive, then verify your .qme file. Keep a second copy offline.");
         action("Save on this device",false,()->picker(SAVE_LOCAL));
+        if(phone.holdsRecoveryKey())action("Save Recovery Key",false,()->picker(SAVE_KEY));
         action("Verify a backup",false,()->picker(CHECK));
         tag("FIRST PAYOUT   /   PUBLIC LOCK");
         TextView lock=txt(primary,16,FG,9);lock.setTypeface(Typeface.MONOSPACE);
@@ -317,8 +446,23 @@ public final class MainActivity extends Activity {
         if(locks.length==6) {
             tag("QNA   /   KEY IDENTIFIERS");
             note("Birth   ·   "+locks[3].substring(0,16)+"…\nVoice   ·   "+locks[4].substring(0,16)+"…");
-            note("All five keys share this encrypted backup. Keep your passphrase separate.");
+            note("All five keys share this encrypted backup. Keep your passphrase or Recovery Key separate.");
         }
+        action("Lock wallet",false,()->home(""));
+    }
+    /** Losing the phone now would lose the wallet, so no address is shown until both copies exist. */
+    void finishSetup(){
+        title("Finish setup");
+        note("Your key lives in this phone. To get the wallet back if the phone is lost, reset or its fingerprints change, you need both files below. Keep them in different places. Anyone with both can open the wallet.");
+        boolean key=(needs()&NEED_KEY)!=0,copy=(needs()&NEED_BACKUP)!=0;
+        if(key)action("Save Recovery Key",true,()->picker(SAVE_KEY));
+        else note("✓ Recovery Key saved");
+        note("A small .qkey file for a USB stick, SD card or printout. Move it off this phone. Don't put it in the same drive as the backup.");
+        if(copy){
+            action("Save backup to Google Drive",!key,()->picker(SAVE));
+            action("Save backup on this device",false,()->picker(SAVE_LOCAL));
+        }else note("✓ Backup saved");
+        note("The .qme backup is encrypted, so a cloud drive can't read it without the Recovery Key.");
         action("Lock wallet",false,()->home(""));
     }
     void askNode(TextView shown){

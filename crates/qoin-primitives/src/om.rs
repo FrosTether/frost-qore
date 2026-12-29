@@ -9,12 +9,12 @@ pub fn network() -> Hash {
     hash(&[b"QOIN/OM/anchor/v2/shared-20-80-12", &mainnet_id(), &WAV_DIGEST])
 }
 /// Private OM rehearsal network. It runs the fair-launch rules (work-weighted
-/// verifiers, `monetary::fair` rewards) ahead of the OM anchor, with a distinct network id and header magic, so no rehearsal
+/// verifiers, 65/20/10/5 split, 13.37013370 start) ahead of the OM anchor, with a distinct network id and header magic, so no rehearsal
 /// block, share, coin or signature is valid on the OM anchor or QOIN mainnet.
 /// NEW (Dec 19 2026): not a recovered historical design; awaiting owner review.
 pub fn rehearsal_network() -> Hash {
     hash(&[
-        b"QOIN/OM-REHEARSAL/v3-fair-launch/zero-value/sine-window-288",
+        b"QOIN/OM-REHEARSAL/v4-split-65-20-10-5/zero-value/sine-window-288",
         &network(),
     ])
 }

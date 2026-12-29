@@ -4,11 +4,31 @@ This directory is the Android client of Frostnote. It builds one application, de
 
 ## Create and recover
 
-Use Create wallet + QNA to generate five independent ML-DSA-65 keys inside the Rust library. The first three locks are for the first payout, next receive and change. The last two are for local birth and voice attestations. Both sign the same local identity with distinct role tags. The personal label is voluntaryistj.qoin.me. All five secrets share one password-encrypted backup, so birth authority is not independently isolated. Never use this preview for value.
+Use Create with this phone or Create with a passphrase to generate five independent ML-DSA-65 keys inside the Rust library. The first three locks are for the first payout, next receive and change. The last two are for local birth and voice attestations. Both sign the same local identity with distinct role tags. The personal label is voluntaryistj.qoin.me. All five secrets share one password-encrypted backup, so birth authority is not independently isolated. Never use this preview for value.
 
 This record is local only. Network code 1337 is proposed. It cannot claim a name, prove a person's identity or register on IceLynx. A future registry needs its own confirmed genesis binding, recovery policy and owner authorization. The birth and voice signatures are checked on open and restore. The wallet cannot sign arbitrary external requests.
 
 Save a .qme file through the Android document picker. Select Drive for a cloud copy and verify it again after sync. Save a separate offline copy. Losing the password or all copies prevents recovery. Earlier QMEGEN01 backups remain restorable with their original three keys and no invented birth record. Existing wallets cannot be overwritten. No key material belongs in bug reports. Report the F code only.
+
+## Phone key: no passphrase, seed words or account
+
+Create with this phone makes a random 256-bit wallet password. Nobody types or remembers it. Two copies exist:
+
+- On the phone, sealed in phone.key by an AES-256-GCM key made in the Android Keystore (StrongBox when the phone has it). That key can't be exported, and every use needs a fresh check: a strong fingerprint or face if one is enrolled, otherwise the screen lock.
+- In the Recovery Key, a one-line .qkey text file: QMEKEY1, 64 hex digits and a 4-digit check. The save dialog asks for local storage only, so it doesn't land in the same cloud drive as the .qme backup.
+
+No server, Google account or Apple account takes part. This is not a synced passkey: those are normally restored through the account that syncs them, which would bring back the dependency this avoids.
+
+What happens when something is lost:
+
+| Lost | Result |
+| --- | --- |
+| The phone | Restore the .qme backup with the Recovery Key file on another phone, then set up phone unlock there |
+| Fingerprints changed or screen lock removed | Android erases the phone key. Unlock with the Recovery Key file and set phone unlock up again |
+| The Recovery Key file only | Unlock with the phone and save it again |
+| The phone and either file | The wallet is gone. Nobody can reset it |
+
+Anyone holding both files can open the wallet, so keep them apart. The app hides the wallet's address until both are saved. The .qme format is unchanged: the Recovery Key line is the wallet's password. A passphrase wallet can also turn on phone unlock, which seals the passphrase the same way.
 
 ## Storage and tests
 

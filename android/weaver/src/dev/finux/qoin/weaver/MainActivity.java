@@ -85,7 +85,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
         lp.topMargin = dp(6);
         page.addView(tone, lp);
-        text(page, "Listeners split 80% of each block by the mining work they do, over the last 12 blocks. A desktop computer finds more proofs than a phone. Mining uses battery and warms the phone, and pauses if it gets hot. Keep this screen open.", 14, DIM);
+        text(page, "Listeners split 65% of each block by the mining work they do, over the last 12 blocks. A desktop computer finds more proofs than a phone. Mining uses battery and warms the phone, and pauses if it gets hot. Keep this screen open.", 14, DIM);
         log = text(page, "", 13, DIM);
         log.setTypeface(Typeface.MONOSPACE);
         paint();

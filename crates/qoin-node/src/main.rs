@@ -370,6 +370,25 @@ impl Chain {
                 s.chainwork,
                 self.entries.len()
             )),
+            // Coins issued but held by the chain until three payout keys agree.
+            ["reserves"] if qoin_consensus::fair_network(s.net) => {
+                Ok(format!("training={} audit={}", display(s.training), display(s.audit)))
+            }
+            // Held coins, the next payout number, standing approvals and every payout made.
+            ["payouts"] if qoin_consensus::fair_network(s.net) => {
+                let mut lines = Vec::new();
+                for part in qoin_consensus::payout::Part::ALL {
+                    lines.push(format!("{} held={} next={}", part.name(), display(s.held(part)), s.payouts.serial(part)));
+                }
+                for (part, signer, a) in s.payouts.standing(s.next) {
+                    lines.push(format!("approval {} by={} to={} amount={} height={}", part.name(), hex::encode(signer), hex::encode(a.recipient), display(a.amount), a.height));
+                }
+                // The newest 100; older ones stay in the blocks.
+                for p in s.payouts.paid.iter().rev().take(100) {
+                    lines.push(format!("paid {} to={} amount={} height={}", p.part.name(), hex::encode(p.recipient), display(p.amount), p.height));
+                }
+                Ok(lines.join("\n"))
+            }
             ["resolve", name] => {
                 qoin_consensus::name_code(name)?;
                 Ok(hex::encode(
@@ -736,6 +755,7 @@ fn tone_arg(arg: Option<&str>) -> Result<u8, Box<dyn std::error::Error>> {
 const PUBLIC: &[&str] = &[
     "status", "get", "tape", "balance", "coins", "resolve", "handle", "lesson", "qlc", "reveal",
     "share-job", "share", "submit", "verify-job", "verify", "pool",
+    "reserves", "payouts",
 ];
 const PUBLIC_CONNECTIONS: usize = 16;
 
@@ -1078,7 +1098,7 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
         while !c.worker.valid(&b.h, &net)? { b.h.nonce += 1; }
         c.ingest_at(b.clone(), false, b.h.timestamp)
     };
-    assert!(finish(&mut chain, &mut b0)?.contains("payout=31.33703149"));
+    assert!(finish(&mut chain, &mut b0)?.contains("payout=13.37013370"));
     // The same bytes never verify on the OM anchor or the mainnet candidate.
     for other in [qoin_consensus::om_id(), mainnet_id()] {
         assert!(State::new(other).verify(&b0, &mut Worker::default()).is_err());
@@ -1110,6 +1130,8 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
     assert!(paid.value > 0 && paid.unlock == 61);
     let b2 = next(&mut chain, b0.h.timestamp + 600)?;
     assert_eq!(chain.state().coins[&b2.reward_id([5; 32])].value, b2.payout / 5);
+    // Three blocks at 10% and 5% are held.
+    assert_eq!(chain.request("reserves")?, "training=4.01104011 audit=2.00552004");
     assert!(chain.request(&submit).is_err());
     Ok(())
 }

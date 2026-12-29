@@ -65,6 +65,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  eprintln!("Mine this signed lesson record within three blocks. Your wallet needs a name first.");
  println!("{}",hex::encode(pack));
  }
+ ["approve-payout",port,path,part,to,amount,out]=>{
+ let part=qoin_consensus::payout::Part::parse(part)?;
+ let status=rpc(*port,"status")?;
+ let f:Vec<_>=status.split_whitespace().collect();
+ if f.len()!=7 || f[0]!="GENESIS-TEST" {return Err("payouts run on a GENESIS-TEST charter chain only".into())}
+ let list=rpc(*port,"payouts")?;
+ let row=list.lines().find(|l|l.starts_with(&format!("{} held=",part.name()))).ok_or("node reply")?;
+ let serial=row.rsplit_once("next=").ok_or("node reply")?.1.parse()?;
+ let (net,to)=(parse_hash(f[1])?,parse_hash(to)?);
+ let sk=unlock(Path::new(path),password()?.as_bytes())?;
+ let t=Payment::approve(&net,parse_hash(f[3])?,&sk,part,serial,to,amount.parse()?)?;
+ save(Path::new(out),&t.bytes())?;
+ eprintln!("Approves {} payout {serial}: {} to {}. Mine it within three blocks.",part.name(),display(t.amount),hex::encode(to));
+ println!("{}",hex::encode(address(&sk)?));
+ }
  ["lesson",port,pack]=>{
  println!("{}",rpc(*port,&format!("lesson {}",hex::encode(parse_hash(pack)?)))?);
  }
@@ -109,7 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  eprintln!("QDEV offline signature for {} plus fee {}",display(t.amount),display(t.fee));
  println!("{}",hex::encode(t.id(&net)));
  }
- _=>return Err("qoinlocker register PORT WALLET NAME TX | record-lesson PORT WALLET PACK_ID TX | lesson PORT PACK_ID | resolve PORT NAME | backup-name PORT WALLET NAME BUNDLE | restore-name BUNDLE NEW_WALLET | new FILE | address FILE | backup/restore FROM TO | balance/coins PORT LOCK | sign-qtst FILE TIP INPUT LOCK ATOMS FEE OUT | sine PORT FILE INPUT LOCK ATOMS FEE OUT | sign FILE NETWORK INPUT LOCK ATOMS FEE OUT".into())
+ _=>return Err("qoinlocker register PORT WALLET NAME TX | record-lesson PORT WALLET PACK_ID TX | lesson PORT PACK_ID | approve-payout PORT WALLET training|audit LOCK ATOMS OUT | resolve PORT NAME | backup-name PORT WALLET NAME BUNDLE | restore-name BUNDLE NEW_WALLET | new FILE | address FILE | backup/restore FROM TO | balance/coins PORT LOCK | sign-qtst FILE TIP INPUT LOCK ATOMS FEE OUT | sine PORT FILE INPUT LOCK ATOMS FEE OUT | sign FILE NETWORK INPUT LOCK ATOMS FEE OUT".into())
  }
     Ok(())
 }

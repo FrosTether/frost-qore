@@ -104,7 +104,7 @@ minutes after the sender last synced.
   them until a mainnet decision is made.
 - New network ids, because the rules changed: QTST v6
   (`.../spend-window-3/sine-window-288`) and OM-REHEARSAL v3
-  (`QOIN/OM-REHEARSAL/v3-fair-launch/zero-value/sine-window-288`). Old QTST v5 and
+  (`QOIN/OM-REHEARSAL/v4-split-65-20-10-5/zero-value/sine-window-288`). Old QTST v5 and
   rehearsal v1 data won't load on the new nodes.
 - Wallet CLI: `qoinlocker sine PORT WALLET INPUT LOCK ATOMS FEE OUT` asks the
   node for the tip, signs a SINEd payment and writes the 7334-byte file.

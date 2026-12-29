@@ -30,11 +30,13 @@ fn addr(n: &Arc<Node>) -> String {
     format!("{}#{}", n.endpoint.addr(), hex::encode(n.endpoint.pin()))
 }
 fn until(what: &str, mut ok: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(120);
+    let start = Instant::now();
+    let end = start + Duration::from_secs(120);
     while !ok() {
         assert!(Instant::now() < end, "timed out: {what}");
         std::thread::sleep(Duration::from_millis(100));
     }
+    println!("{what}: {:.1?}", start.elapsed());
 }
 fn info(c: &Client, w: &Wallet) -> Vec<LockInfo> {
     c.locks(&w.locks()).unwrap().2
@@ -61,6 +63,8 @@ fn paid_private_prompt_across_nodes() {
         )),
         &[&relay],
     );
+    let icelinker: Hash = hash(&[b"icelinker"]);
+    brain.work(None, Some(icelinker)).unwrap();
     let miner = node(None, &[&relay]);
     miner
         .mine(coinbase, qoin_crypto::create(qoin_crypto::ML).unwrap())
@@ -81,8 +85,9 @@ fn paid_private_prompt_across_nodes() {
     });
     let offer = c.offers().unwrap().remove(0);
 
+    let key = || c.job_key(offer.worker()).unwrap();
     // Underpaying is refused before any work, and nothing is spent.
-    let free = ai::ask(&offer, "hello", None).unwrap();
+    let free = ai::ask(&offer, &key(), "hello", None).unwrap();
     assert!(c.ask(offer.worker(), &free).unwrap_err().contains("price"));
 
     let s = frozen_opus::scrub::scrub("My name is Dana Whitfield. Say hi.", &[], &[]);
@@ -95,8 +100,8 @@ fn paid_private_prompt_across_nodes() {
             }],
         )
         .unwrap();
-    let job = ai::ask(&offer, &s.text, Some(tx.clone())).unwrap();
-    let raw = c.ask(offer.worker(), &job).unwrap();
+    let job = ai::ask(&offer, &key(), &s.text, Some(tx.clone())).unwrap();
+    let (raw, receipt) = c.ask(offer.worker(), &job).unwrap();
     assert!(
         !raw.contains("Dana") && !raw.contains("Whitfield"),
         "the AI node saw a stand-in"
@@ -106,8 +111,18 @@ fn paid_private_prompt_across_nodes() {
         "You said: My name is Dana Whitfield. Say hi."
     );
 
+    // The AI node is also an Icelinker. It earns part of the 20%, and its proof
+    // puts the receipt on the chain.
+    until("the receipt is on the chain", || {
+        c.noted(receipt).unwrap().is_some()
+    });
+    assert_eq!(c.noted([1; 32]).unwrap(), None);
+    until("the Icelinker is paid", || {
+        c.locks(&[icelinker]).unwrap().2[0].atoms > 0
+    });
+
     // One payment buys one answer.
-    let again = ai::ask(&offer, "more", Some(tx.clone())).unwrap();
+    let again = ai::ask(&offer, &key(), "more", Some(tx.clone())).unwrap();
     assert!(c.ask(offer.worker(), &again).is_err());
 
     until("the payment is mined", || {
@@ -136,8 +151,8 @@ fn paid_private_prompt_across_nodes() {
     };
     let tx = w.pay_for_job_private(&view, price).unwrap();
     assert!(tx.body.from.is_empty());
-    let job = ai::ask(&offer, "hello", Some(tx.clone())).unwrap();
-    assert_eq!(c.ask(offer.worker(), &job).unwrap(), "You said: hello");
+    let job = ai::ask(&offer, &key(), "hello", Some(tx.clone())).unwrap();
+    assert_eq!(c.ask(offer.worker(), &job).unwrap().0, "You said: hello");
     until("the private payment is mined", || {
         c.locks(&[pay_to]).unwrap().2[0].atoms == 2 * ATOMS
     });

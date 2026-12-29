@@ -123,7 +123,7 @@ impl Share {
 /// A verifier attestation (OM-REHEARSAL only): proof that the owner rebuilt
 /// the parent block's five-minute sine, bound to a share-difficulty RandomX
 /// proof so fake verifiers cost real work. An owner may add several proofs; the
-/// 20% is split by proofs found over the last 12 blocks (see rewards.rs).
+/// node part is split by proofs found over the last 12 blocks (see rewards.rs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Verify {
     pub owner: Hash,
@@ -476,7 +476,10 @@ mod tests {
         let (b3, s4) = step(&s3, &mut worker, vec![], vec![]).unwrap();
         assert_eq!(pay(&b3, &s4, 5) + pay(&b3, &s4, 6), b3.payout / 5);
         assert_eq!(s4.issued, b0.payout + b1.payout + b2.payout + b3.payout);
-        assert_eq!((b0.payout, b1.payout), (3_133_703_149, 3_133_699_505));
+        assert_eq!((b0.payout, b1.payout), (1_337_013_370, 1_337_013_370));
+        // The held 15% is issued but is nobody's coin.
+        assert_eq!((s4.training, s4.audit), (4 * 133_701_337, 4 * 66_850_668));
+        assert_eq!(s4.coins.values().map(|c| c.value).sum::<u64>(), s4.issued - s4.training - s4.audit);
     }
     #[test]
     fn listeners_are_paid_for_the_round_they_mined_in() {
@@ -485,10 +488,16 @@ mod tests {
         // A share must name one of the nine tones, and the tone is bound to its proof.
         let nine = Share { owner: [2; 32], nonce: 0, tone: 9 };
         assert!(nine.valid_on(s0.net, s0.parent, 0, s0.bits().unwrap(), &mut worker).is_err());
-        let share = find_share(&s0, [2; 32], 7, &mut worker);
+        let (_, s1) = step(&s0, &mut worker, vec![], vec![]).unwrap();
+        // Test difficulty is low enough for a proof to fit two rounds by luck. Use one that fits only the first.
+        let mut share = find_share(&s0, [2; 32], 7, &mut worker);
+        while !share.valid_on(s0.net, s0.parent, 0, s0.bits().unwrap(), &mut worker).unwrap()
+            || share.valid_on(s1.net, s1.parent, 1, s1.bits().unwrap(), &mut worker).unwrap()
+        {
+            share.nonce += 1;
+        }
         // Too early for the block being made, and paid by the one after.
         assert!(step(&s0, &mut worker, vec![share], vec![]).is_err());
-        let (_, s1) = step(&s0, &mut worker, vec![], vec![]).unwrap();
         let (b1, s2) = step(&s1, &mut worker, vec![share], vec![]).unwrap();
         assert!(s2.coins.contains_key(&b1.reward_id([2; 32])));
         assert!(step(&s2, &mut worker, vec![share], vec![]).is_err());

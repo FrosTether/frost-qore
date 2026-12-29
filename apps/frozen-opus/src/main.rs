@@ -6,7 +6,9 @@ use frozen_opus::{
     pool::{self, View},
     scrub,
     seal::Identity,
-    sound, unhex32,
+    sound, speed,
+    tape::Tape,
+    unhex32,
     wallet::Wallet,
     write_private, Hash, R,
 };
@@ -19,7 +21,9 @@ use std::{
 const HELP: &str = "FrozenOpus rehearsal (OPUS-REHEARSAL network, zero value, not reviewed)
 
 frozen-opus node --data DIR [--listen IP:PORT] [--peer IP:PORT#PIN]... [--mine LOCK]
-                 [--ai echo|http://127.0.0.1:PORT --model NAME --payout LOCK [--price COINS]]
+                 [--ai echo|http://127.0.0.1:PORT --model NAME|auto --payout LOCK [--price COINS]]
+                 [--icelink LOCK|off]        check tapes for 20% of each block (AI nodes do, to --payout)
+frozen-opus speed [--ai http://127.0.0.1:PORT]   what Frozen AI model this device can run, and how fast
 frozen-opus wallet new|restore FILE          create a wallet, or rebuild one from its backup code
 frozen-opus wallet address FILE              a fresh lock to be paid on
 frozen-opus wallet private FILE [WORD]...    details to hide from AI nodes (names, addresses, employer)
@@ -33,6 +37,8 @@ frozen-opus wallet heal FILE --node ADDR     move to new keys that old copies ca
 frozen-opus wallet release FILE --node ADDR  send AI payments that no job used
 frozen-opus offers --node ADDR               AI nodes that can be reached through this node
 frozen-opus ask FILE PROMPT --node ADDR [--worker ID] [--local-ai URL --local-model NAME] [--dry-run] [--private]
+frozen-opus receipt ID --node ADDR           is an AI answer's receipt on the chain?
+frozen-opus tape FILE.wav --node ADDR        the newest block's five-minute tape
 frozen-opus miners --node ADDR               who mined the chain
 frozen-opus sound ID FILE.wav|FILE.svg       the sound or picture of a payment or block
 frozen-opus sound check FILE.wav [ID]        read the id back from a sound
@@ -147,7 +153,10 @@ fn node(mut a: Args) -> R<()> {
     let worker = match a.opt("--ai")? {
         None => None,
         Some(url) => {
-            let model = a.need("--model")?;
+            let mut model = a.need("--model")?;
+            if model == "auto" {
+                model = choose(&url)?;
+            }
             let pay_to = unhex32(&a.need("--payout")?)?;
             let price = coins(&a.opt("--price")?.unwrap_or_else(|| "0".into()))?;
             let brain = if url == "echo" {
@@ -155,8 +164,22 @@ fn node(mut a: Args) -> R<()> {
             } else {
                 Brain::local(&url, &model)?
             };
-            Some(Worker::new(brain, model, price, pay_to, signer()?))
+            let mut w = Worker::new(brain, model, price, pay_to, signer()?);
+            match w.brain.speed() {
+                Ok(s) => {
+                    println!("{} writes {s:.1} tokens a second here.", w.model);
+                    w.speed = (s * 10.0).round() as u32;
+                }
+                Err(e) if url != "echo" => return Err(format!("could not time {}: {e}", w.model)),
+                Err(_) => {}
+            }
+            Some(w)
         }
+    };
+    let icelink = match a.opt("--icelink")?.as_deref() {
+        None => worker.as_ref().map(|w| w.pay_to),
+        Some("off") => None,
+        Some(l) => Some(unhex32(l)?),
     };
     a.end()?;
     let raw = keep(&dir.join("node.key"), || {
@@ -170,8 +193,12 @@ fn node(mut a: Args) -> R<()> {
         hex::encode(ep.pin())
     );
     let n = Node::start(ep, events, Some(&dir), worker, peers)?;
-    if let Some(l) = mine {
-        n.mine(l, signer()?)?;
+    let mine = match mine {
+        Some(l) => Some((l, signer()?)),
+        None => None,
+    };
+    if mine.is_some() || icelink.is_some() {
+        n.work(mine, icelink)?;
     }
     let mut last = None;
     loop {
@@ -349,15 +376,80 @@ fn wallet(mut a: Args) -> R<()> {
     Ok(())
 }
 
+/// Time the Frozen AI models a local server has, best first, and take the
+/// first that is fast enough. If none is, take the fastest.
+fn choose(url: &str) -> R<String> {
+    let names = Brain::models(url)?;
+    let ram = speed::ram_gb().unwrap_or(f64::MAX);
+    let mut best: Option<(f64, String)> = None;
+    for t in speed::TIERS.iter().rev().filter(|t| t.ram <= ram) {
+        let Some(name) = names.iter().find(|n| t.is(n)) else {
+            continue;
+        };
+        match Brain::local(url, name)?.speed() {
+            Ok(s) => {
+                println!("{name}: {s:.1} tokens a second");
+                if s >= speed::COMFORTABLE {
+                    return Ok(name.clone());
+                }
+                if best.as_ref().is_none_or(|b| s > b.0) {
+                    best = Some((s, name.clone()));
+                }
+            }
+            Err(e) => println!("{name}: {e}"),
+        }
+    }
+    best.map(|b| b.1).ok_or_else(|| {
+        format!(
+            "that server has none of the Frozen AI models this device can run. It has: {}",
+            names.join(", ")
+        )
+    })
+}
+fn speeds(mut a: Args) -> R<()> {
+    let ai = a.opt("--ai")?;
+    a.end()?;
+    let fast = speed::memory_gb_per_second();
+    let ram = speed::ram_gb();
+    match ram {
+        Some(r) => println!("Memory: {r:.1} GB, read at {fast:.1} GB a second"),
+        None => println!("Memory read at {fast:.1} GB a second; its size is unknown here"),
+    }
+    let ram = ram.unwrap_or(0.0);
+    println!("Speed limit set by memory (an estimate, no model was run):");
+    for t in &speed::TIERS {
+        let s = t.estimate(fast);
+        let note = if t.ram > ram {
+            format!("needs {} GB", t.ram)
+        } else {
+            format!("at most {s:.0} tokens a second")
+        };
+        println!("  {:8} {:14} {note}", t.name, t.model);
+    }
+    match speed::pick(ram, fast) {
+        Some(t) => println!("Pick for this device: {} ({})", t.name, t.model),
+        None => println!("Too small for a model. It can still pass prompts on and check tapes."),
+    }
+    if let Some(url) = ai {
+        println!("Measured with your AI server:");
+        println!("Best choice: {}", choose(&url)?);
+    }
+    Ok(())
+}
+
 fn offers(mut a: Args) -> R<()> {
     let c = Client::connect(&a.need("--node")?)?;
     a.end()?;
     for o in c.offers()? {
         println!(
-            "{}  {} coins  {}",
+            "{}  {} coins  {}  {}",
             hex::encode(o.worker()),
             show(o.price),
-            o.model
+            o.model,
+            match o.speed {
+                0 => "speed unknown".into(),
+                s => format!("says {}.{} tokens a second", s / 10, s % 10),
+            }
         );
     }
     Ok(())
@@ -414,8 +506,40 @@ fn ask(mut a: Args) -> R<()> {
             w.pay_for_job(&info, price)?
         })
     };
-    let job = ai::ask(&offer, &s.text, payment)?;
-    println!("{}", s.restore(&c.ask(offer.worker(), &job)?));
+    // A key for this prompt only. Both sides destroy it afterwards.
+    let key = c.job_key(offer.worker())?;
+    let job = ai::ask(&offer, &key, &s.text, payment)?;
+    let (answer, receipt) = c.ask(offer.worker(), &job)?;
+    println!("{}", s.restore(&answer));
+    eprintln!("Receipt {}", hex::encode(receipt));
+    Ok(())
+}
+fn receipt(mut a: Args) -> R<()> {
+    let c = Client::connect(&a.need("--node")?)?;
+    let id = unhex32(&a.next("receipt")?)?;
+    a.end()?;
+    match c.noted(id)? {
+        Some(h) => println!("On the chain, in block {h}."),
+        None => println!("Not on the chain yet."),
+    }
+    Ok(())
+}
+fn tape(mut a: Args) -> R<()> {
+    let c = Client::connect(&a.need("--node")?)?;
+    let file = PathBuf::from(a.next("file")?);
+    a.end()?;
+    let h = c.newest()?.ok_or("there are no blocks yet")?;
+    let t = Tape::new(h.tape());
+    let out = std::fs::File::create(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    t.write_wav(std::io::BufWriter::new(out))?;
+    println!(
+        "Block {}: {} Hz until second 296. Beats: {} and {} Hz on side A, {} Hz on side B. Use headphones.",
+        h.height,
+        t.tone(10).0,
+        t.tone(10).1,
+        t.tone(100).1,
+        t.tone(200).1
+    );
     Ok(())
 }
 
@@ -463,6 +587,9 @@ fn main() {
         Ok("wallet") => wallet(a),
         Ok("offers") => offers(a),
         Ok("ask") => ask(a),
+        Ok("speed") => speeds(a),
+        Ok("receipt") => receipt(a),
+        Ok("tape") => tape(a),
         Ok("miners") => miners(a),
         Ok("sound") => sounds(a),
         _ => {

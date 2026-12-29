@@ -20,7 +20,7 @@ shared-reward pool, so the network grows from its listeners.
 3. **Share.** On a match it starts `frostweaver NODE LOCK --share`: the phone
    mines one low-difficulty RandomX share on the shared network and sends it
    to a shared node.
-4. **Paid by the existing rules.** The 80% share pool over the 12-track window
+4. **Paid by the existing rules.** The 65% share pool over the 12-track window
    and the 20% sealer bonus are already in `qoin-consensus` (OM-SHARED and
    OM-REHEARSAL). The catch adds no new coins.
 
