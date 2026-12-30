@@ -56,10 +56,10 @@ for epoch in range(73):
     issued += 596_364 * reward
     reward = reward * 758_379 // 1_000_000
 assert issued == 3_299_988_909_263_496
-assert issued + 11_098_978_495 == 3_300_000_008_241_991
+assert issued + 11_090_736_504 == 3_300_000_000_000_000
 ```
 
-Height 43,534,572 has a single terminal allocation of 110.98978495 QOIN. Subsequent subsidies are zero. Full scheduled issuance totals **33,000,000.08241991 QOIN**. Fees redistribute existing atoms. An implementation must reject arithmetic overflow and payouts exceeding the allowed sum. Coinbase maturity is 60 blocks, about five hours at target spacing.
+Height 43,534,572 has a single terminal allocation of 110.90736504 QOIN. Subsequent subsidies are zero. Full scheduled issuance totals **33,000,000 QOIN**. Fees redistribute existing atoms. An implementation must reject arithmetic overflow and payouts exceeding the allowed sum. Coinbase maturity is 60 blocks, about five hours at target spacing.
 
 ## 5. Shared rewards in OM-REHEARSAL
 

@@ -196,7 +196,7 @@ mod tests {
             p,
             Parts { miners: 869_058_691 + 7, nodes: 267_402_674, training: 133_701_337, audit: 66_850_668 }
         );
-        for n in [0, 1, 4, 5, 9, 19, 20, 21, 11_098_978_495, u64::MAX] {
+        for n in [0, 1, 4, 5, 9, 19, 20, 21, 11_090_736_504, u64::MAX] {
             let p = Parts::fair(n, 0).unwrap();
             assert_eq!(p.miners + p.nodes + p.training + p.audit, n);
         }
@@ -250,7 +250,7 @@ mod tests {
         assert!(w.advance(A, 1, &[[0; 32]], &[], 1).is_err());
         assert_eq!(w, before);
         for i in 0..128u64 {
-            let total = [0, 1, 4, 5, 51, 1_337_013_370, 11_098_978_495, u64::MAX][i as usize % 8];
+            let total = [0, 1, 4, 5, 51, 1_337_013_370, 11_090_736_504, u64::MAX][i as usize % 8];
             let pay = w
                 .advance([i as u8 + 1; 32], u32::MAX as u64, &[B; 32], &[C; 32], total)
                 .unwrap();

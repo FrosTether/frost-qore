@@ -10,7 +10,7 @@ Status: these run on OM-REHEARSAL, the zero-value test chain. Nothing here launc
 | --- | --- |
 | First block | 13.37013370 FQN, the same schedule as every other network here |
 | Decline | × 0.758379 every 596,364 blocks (about 5 years 8 months), 73 times |
-| Cap | 33,000,000.08241991 FQN, unchanged |
+| Cap | 33,000,000 FQN |
 | Miners, including listeners who mine | 65%, by mining work over the last 12 blocks, plus all fees |
 | Icelinkers | 20%, by proofs over the last 12 blocks ([VERIFIERS.md](VERIFIERS.md)) |
 | AI training | 10%, held by the chain |
