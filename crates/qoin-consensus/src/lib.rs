@@ -2,6 +2,7 @@
 pub mod invite;
 pub mod payout;
 pub mod rewards;
+pub mod sheet;
 mod shared;
 pub use shared::{check_tone, sine_digest, Queue, Share, Verify, NO_TONE, SOLFEGGIO};
 use qoin_crypto::{check, lock, public, sign, Secret, ML};
@@ -1807,6 +1808,42 @@ mod genesis_tests {
         late.next = s1.next + APPROVAL_BLOCKS;
         assert_eq!(late.payouts.standing(late.next).count(), 2);
         assert_eq!(late.payouts.standing(late.next + 1).count(), 1);
+        a_reward_sheet_pays_line_by_line(&c, payers, outsider);
+    }
+    /// Two Frozen AI runners on one sheet: each line needs three of the five,
+    /// and a line nobody approved pays nobody.
+    fn a_reward_sheet_pays_line_by_line(c: &State, payers: &[Secret], outsider: &Secret) {
+        use payout::Part;
+        use sheet::Sheet;
+        let net = c.net;
+        let t = Part::Training;
+        let (ann, ben) = ([0x0a; 32], [0x0b; 32]);
+        let sheet = Sheet { round: [0x5e; 32], part: t, start: c.payouts.serial(t), lines: vec![(ann, 60_000_000), (ben, 59_999_999)] };
+        let sheet = Sheet::parse(&sheet.text()).unwrap();
+        assert!(sheet.total().unwrap() <= c.training);
+        let made = |s: &State| -> Vec<sheet::Made> {
+            s.payouts.paid.iter().filter(|p| p.part == t).enumerate().map(|(n, p)| (n as u64, p.recipient, p.amount)).collect()
+        };
+        let step = |s: &State, sk: &Secret| -> R<State> {
+            let (_, to, amount) = sheet.next(s.payouts.serial(t), &made(s))?.ok_or("sheet is paid")?;
+            let tx = Payment::approve(&net, s.parent, sk, t, s.payouts.serial(t), to, amount)?;
+            let mut b = s.template([1; 32], Some(tx), s.timestamp + 300)?;
+            b.set_tone(4)?;
+            s.transition(&b)
+        };
+        assert_eq!(step(c, outsider).err(), Some("not one of the payout keys the genesis named"));
+        let mut s = c.clone();
+        for (line, (to, amount)) in sheet.lines.iter().enumerate() {
+            for n in [0, 2] {
+                s = step(&s, &payers[n]).unwrap();
+            }
+            assert!(s.coins.values().all(|coin| coin.owner != *to), "two approvals paid line {line}");
+            s = step(&s, &payers[3]).unwrap();
+            let coin = s.coins.values().find(|coin| coin.owner == *to).unwrap();
+            assert_eq!(coin.value, *amount);
+        }
+        assert_eq!(sheet.next(s.payouts.serial(t), &made(&s)).unwrap(), None);
+        assert_eq!(c.training + 6 * 133_701_337 - s.training, sheet.total().unwrap());
     }
 }
 
