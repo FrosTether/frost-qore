@@ -37,6 +37,7 @@ Production release order: distinct genesis/network charter; durable chain storag
 ## Development and historical references
 
 - [Suite inventory](docs/FROSTQORE-SUITE.md)
+- [Frozen AI node rewards](docs/AI-REWARDS.md) (test chains)
 - [Frostnote waveform](docs/FROSTNOTE.md), [QOIN wallet](docs/QOIN-ME.md), [fOTR](docs/FOTR.md)
 - [Historical development protocol](docs/PROTOCOL.md), [historical genesis rehearsal](docs/GENESIS.md), [OM rehearsal rules](docs/FAIR-LAUNCH.md)
 

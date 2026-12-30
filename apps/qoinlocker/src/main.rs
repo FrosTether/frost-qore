@@ -80,6 +80,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  eprintln!("Approves {} payout {serial}: {} to {}. Mine it within three blocks.",part.name(),display(t.amount),hex::encode(to));
  println!("{}",hex::encode(address(&sk)?));
  }
+ ["approve-sheet",port,path,sheet,out]=>{
+ // One approval for the next unpaid line of a Frozen AI reward sheet.
+ let sheet=qoin_consensus::sheet::Sheet::parse(&std::fs::read_to_string(sheet)?)?;
+ let part=sheet.part;
+ let status=rpc(*port,"status")?;
+ let f:Vec<_>=status.split_whitespace().collect();
+ if f.len()!=7 || f[0]!="GENESIS-TEST" {return Err("payouts run on a GENESIS-TEST charter chain only".into())}
+ let list=rpc(*port,"payouts")?;
+ let row=list.lines().find(|l|l.starts_with(&format!("{} held=",part.name()))).ok_or("node reply")?;
+ let serial:u64=row.rsplit_once("next=").ok_or("node reply")?.1.parse()?;
+ let field=|l:&str,k:&str|l.split_whitespace().find_map(|w|w.strip_prefix(k)).map(str::to_string);
+ let mut made=Vec::new();
+ for l in list.lines().filter(|l|l.starts_with(&format!("paid {} ",part.name()))){
+  let (to,serial,atoms)=(field(l,"to=").ok_or("node reply")?,field(l,"serial=").ok_or("node needs the serial= update")?,field(l,"atoms=").ok_or("node reply")?);
+  made.push((serial.parse()?,parse_hash(&to)?,atoms.parse()?));
+ }
+ let Some((line,to,amount))=sheet.next(serial,&made)? else {
+  println!("Every line of this sheet is paid.");
+  return Ok(());
+ };
+ let net=parse_hash(f[1])?;
+ let sk=unlock(Path::new(path),password()?.as_bytes())?;
+ let t=Payment::approve(&net,parse_hash(f[3])?,&sk,part,serial,to,amount)?;
+ save(Path::new(out),&t.bytes())?;
+ eprintln!("Sheet {} line {} of {}: approves {} to {}. Mine it within three blocks. Two more payout keys must approve the same line.",hex::encode(&sheet.digest()[..8]),line+1,sheet.lines.len(),display(amount),hex::encode(to));
+ println!("{}",hex::encode(address(&sk)?));
+ }
  ["lesson",port,pack]=>{
  println!("{}",rpc(*port,&format!("lesson {}",hex::encode(parse_hash(pack)?)))?);
  }
@@ -124,7 +151,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  eprintln!("QDEV offline signature for {} plus fee {}",display(t.amount),display(t.fee));
  println!("{}",hex::encode(t.id(&net)));
  }
- _=>return Err("qoinlocker register PORT WALLET NAME TX | record-lesson PORT WALLET PACK_ID TX | lesson PORT PACK_ID | approve-payout PORT WALLET training|audit LOCK ATOMS OUT | resolve PORT NAME | backup-name PORT WALLET NAME BUNDLE | restore-name BUNDLE NEW_WALLET | new FILE | address FILE | backup/restore FROM TO | balance/coins PORT LOCK | sign-qtst FILE TIP INPUT LOCK ATOMS FEE OUT | sine PORT FILE INPUT LOCK ATOMS FEE OUT | sign FILE NETWORK INPUT LOCK ATOMS FEE OUT".into())
+ _=>return Err("qoinlocker register PORT WALLET NAME TX | record-lesson PORT WALLET PACK_ID TX | lesson PORT PACK_ID | approve-payout PORT WALLET training|audit LOCK ATOMS OUT | approve-sheet PORT WALLET SHEET OUT | resolve PORT NAME | backup-name PORT WALLET NAME BUNDLE | restore-name BUNDLE NEW_WALLET | new FILE | address FILE | backup/restore FROM TO | balance/coins PORT LOCK | sign-qtst FILE TIP INPUT LOCK ATOMS FEE OUT | sine PORT FILE INPUT LOCK ATOMS FEE OUT | sign FILE NETWORK INPUT LOCK ATOMS FEE OUT".into())
  }
     Ok(())
 }

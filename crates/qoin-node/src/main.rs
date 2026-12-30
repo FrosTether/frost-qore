@@ -323,8 +323,15 @@ impl Chain {
                     lines.push(format!("approval {} by={} to={} amount={} height={}", part.name(), hex::encode(signer), hex::encode(a.recipient), display(a.amount), a.height));
                 }
                 // The newest 100; older ones stay in the blocks.
-                for p in s.payouts.paid.iter().rev().take(100) {
-                    lines.push(format!("paid {} to={} amount={} height={}", p.part.name(), hex::encode(p.recipient), display(p.amount), p.height));
+                // serial= and atoms= let a reward sheet check its earlier lines.
+                let mut serials = std::collections::BTreeMap::new();
+                let numbered: Vec<_> = s.payouts.paid.iter().map(|p| {
+                    let n = serials.entry(p.part).or_insert(0u64);
+                    *n += 1;
+                    (*n - 1, p)
+                }).collect();
+                for (serial, p) in numbered.iter().rev().take(100) {
+                    lines.push(format!("paid {} to={} amount={} height={} serial={serial} atoms={}", p.part.name(), hex::encode(p.recipient), display(p.amount), p.height, p.amount));
                 }
                 Ok(lines.join("\n"))
             }
