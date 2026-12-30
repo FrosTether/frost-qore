@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Google-Qore · Finux Quantum</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:26px 5%;max-width:1040px;background:#05090e;color:#edfaff;font:16px system-ui}header,nav,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header,footer,small,label{font:12px monospace;letter-spacing:1px;color:#9eb5c6}b,span,output{color:#52f4ed}h1{font-size:clamp(40px,8vw,78px);letter-spacing:-.065em;margin:36px 0 0}p{color:#b3c6d6;line-height:1.5;margin:7px 0 21px}
+section{background:#0b131d;border:1px solid #233440;border-radius:20px;padding:clamp(14px,3vw,28px);margin:16px 0}button,select{font:inherit;color:inherit;background:#122231;border:1px solid #304352;padding:12px;border-radius:11px;cursor:pointer}button:hover,button[aria-pressed=true]{border-color:#51e4dc;color:#73fff9}button:focus-visible,input:focus-visible{outline:3px solid orange}#run,#run:hover{background:#62f6ea;color:#002125;font-weight:700;flex:1}nav{justify-content:start}svg{width:100%;display:block;max-height:195px;color:#65eee5;font:17px monospace}input{accent-color:#60f2ea;width:100%;margin:18px 0}h2{font-size:20px;margin:0}#bars div{display:grid;grid-template-columns:30px 1fr 63px 44px;gap:7px;align-items:center;text-align:right;margin:18px 0;font:14px monospace}i{display:block;background:#203240;border-radius:6px;height:13px;position:relative}em{display:block;background:#54e8de;height:100%;border-radius:6px}u{position:absolute;width:3px;background:#ffad62;top:-4px;height:21px}footer{line-height:1.7;margin:20px 0}strong{color:#ffad62}select{font-size:15px}
+</style>
+<header><b>❄ FINUX / QUANTUM</b> LOCAL SIMULATOR · v0.1.0</header>
+<h1>Google<span>-Qore</span></h1>
+<p>Build a pair of qubits. Compare the predicted probabilities with a batch of simulated measurements.</p>
+<nav aria-label="Circuit presets"><button>Bell pair</button><button>Opposite</button><button>Independent</button><button>Reset to 00</button></nav>
+<section>
+<div class="row"><h2>Two-qubit circuit</h2><small>READ LEFT → RIGHT</small></div>
+<svg viewBox="0 0 390 155" role="img" aria-label="Circuit diagram">
+<path d="M50 44H372M50 114H372" stroke="#496578" stroke-width="2"/>
+<g fill="currentColor"><text x="0" y="49">q0</text><text x="0" y="119">q1</text></g>
+<g fill="#103537" stroke="currentColor"><rect x="62" y="23" width="100" height="42" rx="8"/><g id="link"><path d="M210 44V114" stroke-width="2"/><circle cx="210" cy="44" r="6" fill="currentColor"/><circle cx="210" cy="114" r="17"/><path d="M193 114H227M210 97V131"/></g><rect id="box" x="253" y="93" width="70" height="42" rx="8"/></g>
+<g text-anchor="middle" fill="#edfaff"><text id="rot" x="112" y="50"></text><text id="gate" x="288" y="120"></text><text x="360" y="37">M</text><text x="360" y="107">M</text></g></svg>
+<div class="row"><label for="angle">Q0 · Y ROTATION</label><output id="degrees" for="angle"></output></div>
+<input type="range" id="angle" min="0" max="180" value="90">
+<nav><button id="cx">CNOT</button><button id="x">X on q1</button><button id="h">H on q1</button></nav>
+</section>
+<section>
+<div class="row"><h2>Outcomes</h2><small><span>━ THEORY</span> &nbsp; <strong>┃ SAMPLE</strong></small></div>
+<div id="bars" aria-live="polite"></div>
+<p id="summary"></p>
+<div class="row"><select aria-label="Measurements" id="shots"><option>128</option><option selected>1024</option><option>8192</option></select><button id="run">Run shots</button><button id="save">Export Cirq ↓</button></div>
+</section>
+<details><summary>Run the circuit in Python</summary><p>Install Cirq with <code>python -m pip install cirq</code>. Export the current circuit and run <code>python google_qore.py</code>. Each run samples independently. The first bit is q0. The orange marker shows the measured share and the last column shows counts.</p></details>
+<footer>Independent Finux project · No Google affiliation<br>Runs offline · No hardware access or cookies</footer>
+<script>
+const el=id=>document.getElementById(id), buttons=[...document.querySelectorAll('nav:first-of-type button')].slice(0,4)
+const presets=[[90,true,''],[90,true,'X'],[90,false,'H'],[0,false,'']]
+let controlled=true,extra='',prob
+function render(){
+ const a=+el('angle').value, t=a*Math.PI/360
+ let v=[Math.cos(t),0,Math.sin(t),0]
+ if(controlled) [v[2],v[3]]=[v[3],v[2]]
+ for(const j of [0,2]){
+   const l=v[j],r=v[j+1]
+   if(extra==='X') [v[j],v[j+1]]=[r,l]
+   if(extra==='H') [v[j],v[j+1]]=[(l+r)/Math.SQRT2,(l-r)/Math.SQRT2]
+ }
+ prob=v.map(n=>n*n)
+ buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(presets[i].join()===[a,controlled,extra].join())))
+ for(const [id,on] of [['cx',controlled],['x',extra==='X'],['h',extra==='H']])el(id).setAttribute('aria-pressed',String(on))
+ el('rot').textContent='Ry '+a+'°'
+ el('degrees').textContent=a+'°'
+ el('link').style.display=controlled?'':'none'
+ el('box').style.display=extra?'':'none'
+ el('gate').textContent=extra
+ results()
+}
+function results(counts){
+ const n=+el('shots').value
+ el('bars').innerHTML=prob.map((p,i)=>'<div>'+i.toString(2).padStart(2,'0')+'<i><em style="width:'+100*p+'%"></em>'+(counts?'<u style="left:'+100*counts[i]/n+'%"></u>':'')+'</i><span>'+(100*p).toFixed(1)+'%</span><strong>'+(counts?counts[i]:'–')+'</strong></div>').join('')
+ el('summary').textContent=counts?(counts[0]+counts[3])+' of '+n+' measurements had matching bits.':'Expected matching bits · '+((prob[0]+prob[3])*100).toFixed(1)+'%'
+}
+buttons.forEach((b,i)=>b.onclick=()=>{[el('angle').value,controlled,extra]=presets[i];render()})
+el('angle').oninput=el('shots').onchange=render
+el('cx').onclick=()=>{controlled=!controlled;render()}
+for(const g of ['X','H'])el(g.toLowerCase()).onclick=()=>{extra=extra===g?'':g;render()}
+el('run').onclick=()=>{
+ const counts=[0,0,0,0]
+ for(let j=0;j<+el('shots').value;j++){
+   let r=Math.random(),k=0
+   while(k<3&&r>=prob[k])r-=prob[k++]
+   counts[k]++
+ }
+ results(counts)
+}
+el('save').onclick=()=>{
+ const code=['import math','import cirq','q0, q1 = cirq.LineQubit.range(2)','c = cirq.Circuit(cirq.ry(math.radians('+el('angle').value+')).on(q0))']
+ if(controlled)code.push('c.append(cirq.CNOT(q0, q1))')
+ if(extra)code.push('c.append(cirq.'+extra+'(q1))')
+ code.push('c.append(cirq.measure(q0, q1, key="m"))','print(c)','result = cirq.Simulator().run(c, repetitions='+el('shots').value+')','for k, n in sorted(result.histogram(key="m").items()):','    print(format(k, "02b"), n)','')
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([code.join('\n')],{type:'text/plain'}))
+ a.download='google_qore.py';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+}
+render()
+</script></html>
