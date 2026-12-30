@@ -28,6 +28,12 @@ jobs:
         run: cargo test --locked --release --workspace --features frostweaver/desktop -- --test-threads=1
       - name: Compile release binaries
         run: cargo build --locked --release --workspace --features frostweaver/desktop
+      - name: Two-node mainnet acceptance (exit 2 means the checks passed and mainnet is still blocked)
+        run: |
+          cargo build --locked --release -p qoin-consensus --example acceptance-chain
+          status=0
+          /usr/bin/python3 scripts/test-mainnet-acceptance.py || status=$?
+          test "$status" = 0 || test "$status" = 2
       - name: Independent Python waveform verification
         run: |
           /usr/bin/python3 scripts/test-frostnote.py

@@ -2,6 +2,22 @@
 pub const TARGET_BLOCK_SPACING: i64 = 300;
 pub const ASERT_HALF_LIFE: i64 = 172_800;
 
+/// How a network steers its difficulty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pace {
+    /// Average seconds between blocks that ASERT aims for.
+    pub spacing: i64,
+    /// Seconds ahead of or behind schedule that double or halve difficulty.
+    pub half_life: i64,
+}
+/// Aims for the 300-second minimum itself, so a chain is never early and
+/// difficulty can only fall. Kept for the older test networks.
+pub const ORIGINAL_PACE: Pace = Pace { spacing: TARGET_BLOCK_SPACING, half_life: ASERT_HALF_LIFE };
+/// Owner's choice, Dec 28 2026: keep the 300-second minimum and aim for 330.
+/// A block is at most 30 s early, so the half-life is one hour: 120 blocks in
+/// a row at the minimum double the difficulty. At two days it would take 5,760.
+pub const STEERED_PACE: Pace = Pace { spacing: 330, half_life: 3_600 };
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct U256(pub [u64; 4]);
 
@@ -56,9 +72,19 @@ pub fn next_asert_target(
     height_delta: i64,
     max_target: U256,
 ) -> U256 {
+    paced_target(ORIGINAL_PACE, anchor_target, time_delta, height_delta, max_target)
+}
+
+pub fn paced_target(
+    pace: Pace,
+    anchor_target: U256,
+    time_delta: i64,
+    height_delta: i64,
+    max_target: U256,
+) -> U256 {
     let num: i128 =
-        (time_delta as i128 - (TARGET_BLOCK_SPACING as i128) * (height_delta as i128 + 1)) * 65_536;
-    let exponent: i128 = num.div_euclid(ASERT_HALF_LIFE as i128);
+        (time_delta as i128 - (pace.spacing as i128) * (height_delta as i128 + 1)) * 65_536;
+    let exponent: i128 = num.div_euclid(pace.half_life as i128);
     let shifts: i64 = (exponent >> 16) as i64;
     let frac: u128 = (exponent - ((shifts as i128) << 16)) as u128;
 

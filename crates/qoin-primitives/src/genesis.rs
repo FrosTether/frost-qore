@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 pub const FIRST_LINE: &str = "QOIN TEST GENESIS CHARTER 1";
 /// The rules a charter chain runs. Change this label with any rule change.
-const RULES: &[u8] = b"fair-launch-v5/split-65-20-10-5/payout-3-of-5/sine-window-288/frostsync40/genesis-tone-1";
+const RULES: &[u8] = b"fair-launch-v6/split-65-20-10-5/payout-3-of-5/sine-window-288/frostsync40/genesis-tone-1/min-300-aim-330-half-3600";
 pub const MAX_BYTES: usize = 2048;
 pub const MAX_INVITE_KEYS: usize = 9;
 /// A charter names this many payout keys, or none.

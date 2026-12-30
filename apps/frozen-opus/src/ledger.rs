@@ -12,9 +12,9 @@
 //! 80% of a block goes to miners and 20% to Icelinkers, who play the last
 //! block's tape again. Both are paid by work over the last 12 blocks, as in
 //! `qoin_consensus::rewards`.
-use crate::{hash, ots, pool, tape::Tape, Hash, R};
+use crate::{coins, hash, ots, pool, tape::Tape, Hash, R};
 use borsh::{BorshDeserialize, BorshSerialize};
-use qoin_consensus::rewards::{share_work, Window};
+use qoin_consensus::rewards::{share_work, Parts, Window};
 use qoin_primitives::{
     asert::{next_asert_target, TARGET_BLOCK_SPACING, U256},
     monetary,
@@ -22,8 +22,8 @@ use qoin_primitives::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const ATOMS: u64 = 100_000_000;
-/// Coins per block follow the Wownero-like mQoin curve that OM-REHEARSAL also
-/// uses (`monetary::fair`), up to the cap all of them share.
+/// Coins per block follow the Wownero-like mQoin curve (`coins`), up to the cap
+/// every QOIN network shares.
 pub const CAP: u64 = monetary::MAX_SUPPLY_ATOMS;
 /// Shares a block can carry, and Icelinker checks. More would slow down new
 /// nodes, who test every one.
@@ -379,7 +379,7 @@ impl State {
         self.issued
     }
     pub fn reward(&self) -> u64 {
-        monetary::fair::subsidy_atoms(self.height.map_or(0, |h| h + 1), self.issued)
+        coins::subsidy_atoms(self.height.map_or(0, |h| h + 1), self.issued)
     }
     /// The block that holds this note.
     pub fn noted(&self, note: &Hash) -> Option<u64> {
@@ -447,7 +447,7 @@ impl State {
             self.share.max(2),
             &b.shares.iter().map(|s| s.miner).collect::<Vec<_>>(),
             &b.checks.iter().map(|c| c.owner).collect::<Vec<_>>(),
-            reward + fees,
+            Parts::legacy(reward + fees),
         )?;
         self.share = share_work(work);
         self.pending.insert(h, paid.into_iter().collect());
@@ -1065,7 +1065,7 @@ mod tests {
         // Block weight 64, share weight 16, over two blocks: 128 to 16.
         let (got, total) = (
             |n: u8| l.state.info(&[n; 32]).immature,
-            |h| monetary::fair::curve_atoms(h),
+            |h| coins::curve_atoms(h),
         );
         assert_eq!(total(0), 3_133_703_149);
         // Splitting whole atoms can move one either way.

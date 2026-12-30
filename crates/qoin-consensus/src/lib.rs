@@ -26,6 +26,11 @@ pub fn fair_network(net: Hash) -> bool {
 pub fn genesis_network(net: Hash) -> bool {
     genesis::network() == Some(net)
 }
+/// Charter chains can raise difficulty. QOIN mainnet gets the same pace with
+/// its new network id; today's id still spells out the original 300/172800.
+fn pace(net: Hash) -> Pace {
+    if genesis_network(net) { STEERED_PACE } else { ORIGINAL_PACE }
+}
 /// Load the charter file named by QOIN_CHARTER.
 pub fn load_charter() -> Result<&'static genesis::Charter, String> {
     use std::io::Read;
@@ -81,7 +86,7 @@ pub fn sine_network(net: Hash) -> bool {
     net == qtst() || fair_network(net)
 }
 pub use qoin_pow::{qtst, work};
-use qoin_primitives::asert::{next_asert_target, U256};
+use qoin_primitives::asert::{paced_target, Pace, ORIGINAL_PACE, STEERED_PACE, U256};
 use qoin_primitives::{genesis, hash, header::*, monetary::*, Hash};
 use std::collections::BTreeMap;
 pub type R<T> = Result<T, &'static str>;
@@ -633,7 +638,8 @@ impl State {
         )
         .map_err(|_| "time overflow")?;
         let height = i64::try_from(self.next - 2).map_err(|_| "height overflow")?;
-        let target = next_asert_target(
+        let target = paced_target(
+            pace(self.net),
             U256::from_be_bytes(decode(START).unwrap()),
             elapsed,
             height,
@@ -1662,6 +1668,24 @@ mod genesis_tests {
         // No other network takes it, and later blocks may sound any tone.
         for other in [rehearsal_id(), om_id(), mainnet_id()] {
             assert!(State::new(other).verify(&b0, &mut worker).is_err());
+        }
+        // Difficulty here rises when blocks come at the 300-second minimum, holds
+        // at 330 and falls behind that. On the older networks it never rises.
+        let after = |net: Hash, blocks: u64, gap: u64| {
+            let mut s = s1.clone();
+            s.net = net;
+            s.next = blocks + 1;
+            s.timestamp = s.first_time + blocks * gap;
+            work(s.bits().unwrap()).unwrap()
+        };
+        let start = work(START).unwrap();
+        assert_eq!(after(charter.network, 120, 330), start);
+        assert_eq!(after(charter.network, 120, 300), 2 * start);
+        assert_eq!(after(charter.network, 1200, 300), 1024 * start);
+        assert_eq!(after(charter.network, 100_000, 300), work(FLOOR).unwrap());
+        assert!(after(charter.network, 120, 345) < start);
+        for net in [rehearsal_id(), om_id(), qtst(), mainnet_id()] {
+            assert_eq!(after(net, 1200, 300), start);
         }
         let mut b1 = s1.template([1; 32], None, b0.h.timestamp + 300).unwrap();
         b1.set_tone(4).unwrap();
