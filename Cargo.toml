@@ -6,6 +6,7 @@ members = [
     "crates/qoin-pow",
     "crates/qoin-consensus",
     "crates/qoin-tape-b",
+    "crates/qoin-soundform",
     "crates/qoin-p2p",
     "crates/qoin-fotr",
     "crates/qoin-wallet",
