@@ -1,0 +1,8 @@
+// FrostHum on Cloudflare: the web app as static files at hum.finux.tech.
+// From this folder: npx wrangler@4 deploy
+{
+  "name": "frosthum",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./web", "not_found_handling": "single-page-application" },
+  "routes": [{ "pattern": "hum.finux.tech", "custom_domain": true }]
+}

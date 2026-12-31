@@ -1,5 +1,7 @@
 [workspace]
 resolver = "2"
+# FrostHum's sinewallet keeps its own lock file and builds on its own.
+exclude = ["apps/frosthum/tools/sinewallet"]
 members = [
     "crates/qoin-primitives",
     "crates/qoin-crypto",

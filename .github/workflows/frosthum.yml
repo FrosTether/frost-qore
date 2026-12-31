@@ -1,0 +1,27 @@
+name: frosthum
+on:
+  push:
+    paths: ["apps/frosthum/**", ".github/workflows/frosthum.yml"]
+  pull_request:
+    paths: ["apps/frosthum/**", ".github/workflows/frosthum.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/frosthum
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: App and wallet sound tests
+        run: for f in tests/*.test.mjs; do node --test "$f"; done
+      - name: Listen server and gateway
+        run: python3 tests/test_server.py && python3 tests/test_gateway.py
+      - name: Emission vectors
+        run: python3 tools/emission.py --check
+      - name: sinewallet
+        run: cargo test --locked --release --manifest-path tools/sinewallet/Cargo.toml

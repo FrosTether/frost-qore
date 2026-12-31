@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#070b12">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com; style-src 'self' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://www.googleapis.com https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>FrostHum · Sound money</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo" aria-hidden="true">∿</span> FrostHum <small>mQoin · Sound money</small></div>
+  <span class="badge" id="net">test chain · zero value</span>
+</header>
+
+<main>
+  <section class="now" aria-labelledby="now-title">
+    <h2 id="now-title">Now playing</h2>
+    <p class="track-title" id="track-title">Pick a block to start listening</p>
+    <canvas id="scope" width="960" height="220" aria-label="Left and right sine waves"></canvas>
+    <dl class="ears">
+      <div><dt>Left ear</dt><dd id="ear-l">–</dd></div>
+      <div><dt>Right ear</dt><dd id="ear-r">–</dd></div>
+      <div><dt>Binaural difference</dt><dd id="ear-d">–</dd></div>
+      <div><dt>Section</dt><dd id="ear-s">–</dd></div>
+    </dl>
+    <div class="controls">
+      <button id="play" class="primary" disabled>Play</button>
+      <button id="trip-on">Trip mode</button>
+      <label class="vol">Volume <input id="vol" type="range" min="0" max="1" step="0.01" value="0.25"></label>
+      <span class="time" id="time">0:00 / 5:00</span>
+    </div>
+    <p class="hint">Use headphones. Each ear gets its own sine, and the difference between them is the beat you hear.</p>
+  </section>
+
+  <section class="reward" aria-labelledby="reward-title">
+    <h2 id="reward-title">Listen and mine</h2>
+    <div class="bar"><div id="bar-fill"></div></div>
+    <p id="reward-text">Coins are only made by mining while music plays. Each 5-minute block is split among everyone listening, so the more people listen, the less each one gets.</p>
+    <p id="balance" class="sub"></p>
+    <ul id="rewards" class="list"></ul>
+  </section>
+
+  <section class="miner" aria-labelledby="miner-title">
+    <h2 id="miner-title">FrostWeaver miner</h2>
+    <p class="sub">Real RandomX mining on the test chain. Part A writes the wave as noise for 150 seconds, Part B searches for the block while the noise resolves. The sound of the block you mine is your reward.</p>
+    <div id="gate-box" class="warn" hidden>
+      <p><strong>Mine while you listen.</strong> In QoinWeaver on your phone, set the node to <span class="addr-inline" id="gate-addr"></span> and the payout to your address above. Your shares only count while music is playing here, and each 5-minute block is split among everyone listening and mining.</p>
+    </div>
+    <canvas id="weave" width="1920" height="540" aria-label="Mining visualizer"></canvas>
+    <div class="controls">
+      <button id="mine" disabled>Mine one block</button>
+      <span class="time" id="mine-status">Checking for a node…</span>
+    </div>
+  </section>
+
+  <section class="feed" aria-labelledby="feed-title">
+    <h2 id="feed-title">Block tracks</h2>
+    <p class="sub" id="feed-sub">Each block's hash picks its solfeggio tone and beat. Its last 4 seconds are the next block's first 4.</p>
+    <ol id="blocks" class="cards"></ol>
+  </section>
+
+  <section class="mine" aria-labelledby="up-title">
+    <h2 id="up-title">Your tracks</h2>
+    <p class="sub">Play your own music with the current block's solfeggio tone underneath. Files stay on this device.</p>
+    <label class="file">Add audio files <input id="upload" type="file" accept="audio/*" multiple></label>
+    <label class="vol">Solfeggio bed <input id="bed" type="range" min="0" max="0.5" step="0.01" value="0.12"></label>
+    <ol id="uploads" class="cards"></ol>
+  </section>
+
+  <section class="wallet" aria-labelledby="wallet-title">
+    <h2 id="wallet-title">Your 4-second wallet</h2>
+    <p class="sub">Your wallet is a 4-second sine. It holds an ML-DSA-87 key, the strongest quantum-safe level NIST has set, locked with your own 25-word phrase.</p>
+
+    <div id="wallet-none">
+      <div class="row">
+        <button id="make" class="primary">Make my wallet</button>
+        <label class="file">Open my wallet sound or song <input id="open" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.opus"></label>
+      </div>
+      <div class="row" id="device-open-none" hidden><button id="device-open" class="primary">Unlock with this device</button></div>
+      <div class="drive" data-drive hidden>
+        <label for="drive-restore-pw">Or restore from Google Drive with your backup password</label>
+        <div class="row"><input id="drive-restore-pw" type="password" autocomplete="current-password"><button id="drive-restore">Restore from Drive</button></div>
+      </div>
+      <div id="unlock-box" hidden>
+        <label for="unlock-phrase">Type your 25 words to unlock it</label>
+        <textarea id="unlock-phrase" rows="3" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
+        <button id="unlock" class="primary">Unlock</button>
+      </div>
+    </div>
+
+    <div id="phrase-box" class="warn" hidden>
+      <p><strong>These 25 words are the only way to spend from your wallet.</strong> Write them down on paper, in order. Never type them into any other site, and never post them. They are shown once.</p>
+      <p class="phrase" id="phrase"></p>
+      <p><strong>Pick the solfeggio your wallet is made under.</strong> It opens your wallet's sounds and is written into them. Your key's randomness still comes from this device.</p>
+      <div class="tones" id="tones" role="radiogroup" aria-label="Solfeggio tone"></div>
+      <label class="tick"><input id="wrote" type="checkbox"> I wrote down all 25 words</label>
+      <button id="lock" class="primary" disabled>Lock my wallet</button>
+    </div>
+
+    <div id="wallet-have" hidden>
+      <div class="addr-row">
+        <canvas id="addr-sigil" class="sigil" width="72" height="72" aria-hidden="true"></canvas>
+        <div>
+          <p class="addr-name" id="addr-name" hidden></p>
+          <p class="addr-label" id="addr-tone"></p>
+          <p class="addr-label">Address</p>
+          <p class="addr" id="addr"></p>
+        </div>
+      </div>
+      <div class="row">
+        <button id="play-addr">Hear my address</button>
+        <a id="dl-addr" class="btn" download="mqoin-address.wav">Save address sound</a>
+        <button id="forget">Forget on this device</button>
+        <button id="device-open2" hidden>Unlock with this device</button>
+      </div>
+      <div id="keybox" hidden>
+        <h3>Back up your wallet</h3>
+        <p class="sub">The key sound is locked with your 25 words, so it is useless without them. Keep a copy anyway.</p>
+        <div class="row">
+          <a id="dl-key" class="btn primary" download="mqoin-key.wav">Save my key sound</a>
+          <label class="file">Back it up into a song <input id="song" type="file" accept="audio/*"></label>
+          <a id="dl-song" class="btn" hidden>Save song backup</a>
+        </div>
+        <div id="device-box" hidden>
+          <h3>Keep it on this phone</h3>
+          <p class="sub">Locks your wallet behind your fingerprint, face or screen lock, with no password. It stays on this device only; your 25 words bring it back anywhere else.</p>
+          <button id="device-save">Keep on this device</button>
+        </div>
+        <div class="drive" data-drive hidden>
+          <h3>Google Drive backup</h3>
+          <p class="sub">Saves your 25 words and locked key to a hidden folder in your own Google Drive that only this app can see, sealed with a password you pick. Restoring needs your Google sign-in and that password.</p>
+          <div class="row"><input id="drive-pw" type="password" placeholder="Backup password, 12+ characters" autocomplete="new-password"><input id="drive-pw2" type="password" placeholder="Same password again" autocomplete="new-password"><button id="drive-save">Save to Drive</button></div>
+        </div>
+        <p class="sub small" id="song-text">A song backup is your track with the locked key sound added to its end. You can post it, on SoundCloud or anywhere, and restore from a download of it with your 25 words. It still plays after MP3, AAC and Opus compression.</p>
+      </div>
+      <p class="sub small" id="forget-text"></p>
+    </div>
+    <p class="sub small" id="wallet-msg" role="status"></p>
+    <p class="sub small">The address sound is safe to share: it only says where to send coins. This page never uploads your key or your words.</p>
+  </section>
+</main>
+
+<div id="trip-box" class="trip-box" hidden>
+  <canvas id="trip" aria-label="Kaleidoscope of the two ears"></canvas>
+  <p class="trip-label" id="trip-label"></p>
+  <button id="trip-off" class="trip-close">Close</button>
+</div>
+
+<footer>FrostHum runs mQoin on the FrostQore test chain. Test coins have no value. <span id="srv"></span></footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

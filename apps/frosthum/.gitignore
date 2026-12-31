@@ -1,0 +1,5 @@
+tools/sinewallet/target/
+mqoin-data/
+*.wallet
+*-key.wav
+__pycache__/
