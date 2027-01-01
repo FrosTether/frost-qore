@@ -34,7 +34,7 @@ A payment with one input and one recipient is 1,260 bytes. The same on QOIN with
 
 ## Chain
 
-RandomX v2 (Wownero's family of proof of work) through `qoin-pow` with its own seeds, 300-second ASERT, heaviest chain wins. Coins per block match mQoin, the Wownero-like coin in `frost-wownero`, in `apps/frozen-opus/src/coins.rs`: 31.33703149 to start, a little less every block, half after about 596,088 blocks (5 years 8 months), then a tail of 0.61803398 until the 33,000,000.08241991 cap. No premine. mQoin's own proposal starts at 31.33700000 and leaves the cap open; this version settles both. OM-REHEARSAL itself has moved to the QOIN schedule. Block rewards mature after 10 blocks.
+RandomX v2 (Wownero's family of proof of work) through `qoin-pow` with its own seeds, 300-second ASERT, heaviest chain wins. Coins per block match mQoin, the Wownero-like coin in `frost-wownero`, in `apps/frozen-opus/src/coins.rs`: 31.33703149 to start, a little less every block, half after about 596,088 blocks (5 years 8 months), then a tail of 0.61803398 until the 33,000,000 cap. No premine. mQoin's own proposal starts at 31.33700000 and leaves the cap open; this version settles both. OM-REHEARSAL itself has moved to the QOIN schedule. Block rewards mature after 10 blocks.
 
 ### The tape
 

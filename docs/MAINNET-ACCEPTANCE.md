@@ -18,7 +18,7 @@ Two nodes with separate empty stores agree on the network id, genesis, ledger an
 
 1. **The pinned genesis is refused.** `scripts/rc-genesis.hex` names suite `0x0101` (ML-DSA-65). Consensus has accepted only `0x0104` (ML-DSA-87) since commit `1e643c1`, so `qoin-node DATA PORT QOIN-RC` exits with "header or Merkle mismatch". The mainnet network id also still ends in `/0101`. `scripts/test-mainnet-rc.py` fails for the same reason.
 2. **A new chain is cheap to rewrite.** Every chain starts at about 8 hashes a block. Difficulty now rises from there (see below), but on a chain a few hours old, a few hundred hashes on one CPU core still replaced 62 blocks and undid a confirmed payment. Mainnet needs a higher starting difficulty.
-3. **Mainnet doesn't have the new difficulty rule yet.** Its network id spells out the old one (`300/172800`), so the rule, the supply cap and the signature suite should change together, with a new id and genesis.
+3. **Mainnet doesn't have the new difficulty rule yet.** Its network id spells out the old one (`300/172800`), and the old supply cap. The rule, the cap and the signature suite should change there together, with a new id and genesis. That also gives OM and OM-REHEARSAL new ids, because theirs are derived from it.
 
 ## Difficulty
 
@@ -48,7 +48,7 @@ The reward table alone issues 32,999,889.09263496 QOIN over 73 epochs, about 414
 
 | Cap | Last block pays |
 | --- | --- |
-| 33,000,000.08241991 (current code) | 110.98978495 |
-| 33,000,000 exactly (pull request 17) | 110.90736504 |
+| 33,000,000 exactly (owner's choice, December 30) | 110.90736504 |
+| 33,000,000.08241991 (before) | 110.98978495 |
 
-No other block changes. The current cap is written into the mainnet network id, so settle it before making a genesis.
+No other block changed. The mainnet network id still spells out the old cap, so it needs replacing together with the genesis.
