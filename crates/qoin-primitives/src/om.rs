@@ -1,12 +1,12 @@
 //! OM.WAV is pre-chain data. It has no transaction, owner or block subsidy.
-use crate::{hash, mainnet_id, tape_b, Hash};
+use crate::{hash, rc_id, tape_b, Hash};
 use sha3::{Digest, Sha3_256};
 use std::io::{self, Read, Write};
 
 pub const WAV_DIGEST: Hash = [0xa0,0x58,0xa5,0x80,0x4a,0xa2,0x8e,0xca,0xcf,0x61,0xdd,0xd1,0xaf,0xbb,0xc6,0x6a,0xaa,0xca,0x17,0x21,0xde,0x2d,0xd8,0x17,0xeb,0x14,0xc5,0x42,0x5d,0xc1,0xc6,0xa1];
 
 pub fn network() -> Hash {
-    hash(&[b"QOIN/OM/anchor/v2/shared-20-80-12", &mainnet_id(), &WAV_DIGEST])
+    hash(&[b"QOIN/OM/anchor/v2/shared-20-80-12", &rc_id(), &WAV_DIGEST])
 }
 /// Private OM rehearsal network. It runs the fair-launch rules (work-weighted
 /// verifiers, 65/20/10/5 split, 13.37013370 start) ahead of the OM anchor, with a distinct network id and header magic, so no rehearsal

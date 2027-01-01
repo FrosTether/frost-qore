@@ -13,7 +13,7 @@ Separate local mining job pacing from deterministic block validation. Introduce 
 - Invalid parent, target, proof, commitment, signature and excess subsidy are rejected independently.
 - Future timestamp policy is bounded and retryable; historical replay does not depend on arrival time.
 - Competing branches select by cumulative work and existing tie-break rule.
-- Existing QTST fixtures and exact cap 3300000008241991 atoms remain unchanged.
+- Existing QTST fixtures and the exact cap of 3300000000000000 atoms remain unchanged.
 
 ## Decisions pending
 

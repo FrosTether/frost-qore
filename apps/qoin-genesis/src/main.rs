@@ -8,7 +8,7 @@ use std::{env, fs, path::Path};
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "qoin-genesis
-  charter OUT NAME HZ NOT_BEFORE THRESHOLD [INVITE_ADDRESS...] [--payout FIVE_ADDRESSES]
+  charter OUT NAME HZ NOT_BEFORE THRESHOLD [INVITE_ADDRESS...] [--payout THREE_ADDRESSES]
   show CHARTER
   fork CHARTER HEIGHT LAST_OPEN_BLOCK
   invite FORK MEMBER HZ EXPIRES_HEIGHT OUT
@@ -34,7 +34,7 @@ fn main() -> R<()> {
             let at = keys.iter().position(|k| *k == "--payout");
             let (invite, payout) = at.map_or((keys, &[][..]), |i| (&keys[..i], &keys[i + 1..]));
             if at.is_some() && payout.len() != PAYOUT_KEYS {
-                return Err("--payout takes five addresses".into());
+                return Err("--payout takes three addresses".into());
             }
             let mut text = format!("{FIRST_LINE}\nname={name}\ntone={hz}\nnot-before={not_before}\ninvite-threshold={threshold}\n");
             for (label, keys) in [("invite-key", invite), ("payout-key", payout)] {

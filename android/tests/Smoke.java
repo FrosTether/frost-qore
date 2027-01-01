@@ -43,13 +43,27 @@ public final class Smoke extends Instrumentation {
         });
         throw new AssertionError("missing "+label+", focus "+a.hasWindowFocus()+", saw"+seen.substring(0,Math.min(500,seen.length())));
     }
-    /** Types the PIN that emulator.sh set, once the system prompt has taken focus. */
+    /** True once the system prompt's PIN field is on screen and has the cursor. */
+    boolean pinField(){
+        android.view.accessibility.AccessibilityNodeInfo n=getUiAutomation().findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT);
+        return n!=null&&n.isPassword()&&"com.android.systemui".contentEquals(n.getPackageName());
+    }
+    /**
+     * Types the PIN that emulator.sh set. The prompt takes focus before its PIN field is ready,
+     * and keys typed before that are lost, so wait for the field and check that the prompt closed.
+     */
     void confirm(Activity a)throws Exception{
         for(int i=0;i<150&&a.hasWindowFocus();i++)Thread.sleep(200);
         if(a.hasWindowFocus())throw new AssertionError("no system prompt");
-        Thread.sleep(2500);
-        shell("input text 1337");
-        shell("input keyevent 66");
+        for(int t=0;t<3;t++){
+            for(int i=0;i<150&&!pinField()&&!a.hasWindowFocus();i++)Thread.sleep(200);
+            if(a.hasWindowFocus())return;
+            Thread.sleep(500);
+            shell("input text 1337");
+            shell("input keyevent 66");
+            for(int i=0;i<50&&!a.hasWindowFocus();i++)Thread.sleep(200);
+        }
+        if(!a.hasWindowFocus())throw new AssertionError("system prompt still open, PIN field "+pinField());
     }
     void shell(String command)throws Exception{
         try(InputStream in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(getUiAutomation().executeShellCommand(command))){

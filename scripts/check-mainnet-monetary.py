@@ -13,7 +13,7 @@ LOCK = {
   "schema": 1,
   "network": "qoin-mainnet",
   "atoms_per_qoin": 100000000,
-  "max_supply_atoms": 3300000008241991,
+  "max_supply_atoms": 3300000000000000,
   "premine_atoms": 0,
   "initial_block_subsidy_atoms": 1337013370,
   "epoch_blocks": 596364,
@@ -21,7 +21,7 @@ LOCK = {
   "decay_denominator": 1000000,
   "active_epochs": 73,
   "terminal_height": 43534572,
-  "terminal_subsidy_atoms": 11098978495,
+  "terminal_subsidy_atoms": 11090736504,
   "coinbase_maturity_blocks": 60
 }
 FIELDS = LOCK.keys()

@@ -2,10 +2,10 @@
 
 People who run Frozen AI can earn from the training part of each block: the
 10% that the chain holds for AI trainers. This works only on a zero-value
-GENESIS-TEST charter chain whose charter names five payout keys.
+GENESIS-TEST charter chain whose charter names three payout keys.
 
 Nothing here lets the chain judge AI work. The chain still pays a held coin
-only when three of the five payout keys sign the same payout (`payout.rs`).
+only when two of the three payout keys sign the same payout (`payout.rs`).
 What is new is a **reward sheet** (`crates/qoin-consensus/src/sheet.rs`): a
 plan of who gets what from one Frozen AI round, which the key holders approve
 one line at a time.
@@ -26,7 +26,7 @@ one line at a time.
    ```
 
    It signs the next unpaid line only. Mine the approval within three
-   blocks. A line pays when three keys approve it.
+   blocks. A line pays when two keys approve it.
 
 ## Rules the sheet keeps
 
@@ -41,9 +41,9 @@ one line at a time.
 
 ## Limits
 
-- One spend per block, and each line needs three approvals, so a line takes
-  at least three blocks (about 15 minutes). A batch payout would be a
+- One spend per block, and each line needs two approvals, so a line takes
+  at least two blocks (about 10 minutes). A batch payout would be a
   consensus change and is not part of this.
-- Checkers decide which claims pass. Their sheets must match for three keys to
+- Checkers decide which claims pass. Their sheets must match for two keys to
   agree; a checker whose machine judges differently simply gets outvoted.
 - Test value only. Mainnet's issuance and payout rules are unchanged.

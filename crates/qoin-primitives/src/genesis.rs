@@ -9,13 +9,13 @@ use std::sync::OnceLock;
 
 pub const FIRST_LINE: &str = "QOIN TEST GENESIS CHARTER 1";
 /// The rules a charter chain runs. Change this label with any rule change.
-const RULES: &[u8] = b"fair-launch-v6/split-65-20-10-5/payout-3-of-5/sine-window-288/frostsync40/genesis-tone-1/min-300-aim-330-half-3600";
+const RULES: &[u8] = b"fair-launch-v6/split-65-20-10-5/payout-2-of-3/sine-window-288/frostsync40/genesis-tone-1/min-300-aim-330-half-3600/cap-33000000";
 pub const MAX_BYTES: usize = 2048;
 pub const MAX_INVITE_KEYS: usize = 9;
 /// A charter names this many payout keys, or none.
-pub const PAYOUT_KEYS: usize = 5;
+pub const PAYOUT_KEYS: usize = 3;
 /// How many of them must approve a payout. Not adjustable per chain.
-pub const PAYOUT_THRESHOLD: usize = 3;
+pub const PAYOUT_THRESHOLD: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Charter {
@@ -29,7 +29,7 @@ pub struct Charter {
     pub invite_threshold: u8,
     /// Locks (addresses) of the ML-DSA-87 invite keys, ascending.
     pub invite_keys: Vec<Hash>,
-    /// Locks of the five ML-DSA-87 payout keys, ascending. Empty: the held
+    /// Locks of the three ML-DSA-87 payout keys, ascending. Empty: the held
     /// training and audit coins can never be paid out on this chain.
     pub payout_keys: Vec<Hash>,
 }
@@ -166,18 +166,18 @@ mod tests {
         }
     }
     #[test]
-    fn five_payout_keys_or_none() {
+    fn three_payout_keys_or_none() {
         let with = |keys: &[u8]| {
             let mut s = text("528", "1", &[1]);
             for k in keys { s += &format!("payout-key={}\n", hex::encode([*k; 32])); }
             s
         };
-        assert_eq!(Charter::parse(with(&[1, 2, 3, 4, 5]).as_bytes()).unwrap().payout_keys.len(), 5);
+        assert_eq!(Charter::parse(with(&[1, 2, 3]).as_bytes()).unwrap().payout_keys.len(), 3);
         assert!(Charter::parse(with(&[]).as_bytes()).unwrap().payout_keys.is_empty());
-        for bad in [&[1, 2, 3, 4][..], &[1, 2, 3, 4, 5, 6], &[1, 1, 2, 3, 4], &[2, 1, 3, 4, 5], &[0, 1, 2, 3, 4]] {
+        for bad in [&[1, 2][..], &[1, 2, 3, 4], &[1, 2, 3, 4, 5], &[1, 1, 2], &[2, 1, 3], &[0, 1, 2]] {
             assert!(Charter::parse(with(bad).as_bytes()).is_err(), "{bad:?}");
         }
-        let late = with(&[1, 2, 3, 4, 5]) + &format!("invite-key={}\n", hex::encode([9; 32]));
+        let late = with(&[1, 2, 3]) + &format!("invite-key={}\n", hex::encode([9; 32]));
         assert!(Charter::parse(late.as_bytes()).is_err());
     }
     #[test]

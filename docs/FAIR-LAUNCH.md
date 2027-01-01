@@ -10,7 +10,7 @@ Status: these run on OM-REHEARSAL, the zero-value test chain. Nothing here launc
 | --- | --- |
 | First block | 13.37013370 FQN, the same schedule as every other network here |
 | Decline | × 0.758379 every 596,364 blocks (about 5 years 8 months), 73 times |
-| Cap | 33,000,000.08241991 FQN, unchanged |
+| Cap | 33,000,000 FQN |
 | Miners, including listeners who mine | 65%, by mining work over the last 12 blocks, plus all fees |
 | Icelinkers | 20%, by proofs over the last 12 blocks ([VERIFIERS.md](VERIFIERS.md)) |
 | AI training | 10%, held by the chain |
@@ -23,14 +23,14 @@ The first year issues about 1.41 million FQN (13.37013370 × 105,120 blocks), ab
 
 The training and audit parts count as issued, but no single key can spend them. They add up from block to block. `reserves` on a node shows both totals.
 
-Paying them out takes three of five keys:
+Paying them out takes two of three keys (owner's choice, Jan 1 2027):
 
 - **The keys** are named in a test chain's [charter](GENESIS.md#payout-keys), so they are fixed from block 0 and can't be swapped. A chain that names none, such as OM-REHEARSAL, holds the coins for good.
-- **An approval** is a signed record in a block: training or audit, an address and an amount. The third approval of the same payout pays it. The coins can be spent 60 blocks later, like mined ones.
+- **An approval** is a signed record in a block: training or audit, an address and an amount. The second approval of the same payout pays it. The coins can be spent 60 blocks later, like mined ones.
 - **Limits.** A payout can't exceed what is held. One key counts once. An approval lapses after 2,016 blocks (7 days), or when that part makes another payout. Approving something else replaces a key's earlier approval.
 - **Public.** `payouts` on a node lists standing approvals and payouts.
 
-What it can't do: show that five keys belong to five people, or that a payout was deserved. Any three holders together can take everything held. If three of the keys are lost, the coins are stuck. A block carries one payment, approvals pay no fee, and a miner may leave one out. Consensus never judges AI work, and must not start to: a cheated score may cost the training part, but cannot create coins.
+What it can't do: show that three keys belong to three people, or that a payout was deserved. Any two holders together can take everything held, so one person with two keys can pay out alone. If two of the keys are lost, the coins are stuck. The keys only pay out the held coins: they can't spend anyone's wallet or change the code or the rules. A block carries one payment, approvals pay no fee, and a miner may leave one out. Consensus never judges AI work, and must not start to: a cheated score may cost the training part, but cannot create coins.
 
 A split does not make anyone a profit. That depends on what the coin buys.
 

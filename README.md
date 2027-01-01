@@ -18,7 +18,7 @@ Activation engineering has begun. The current build remains **QOIN-RC, verificat
 Locked mainnet monetary rules (see `crates/qoin-primitives/src/monetary.rs`):
 
 - Initial subsidy: 13.37013370 QOIN (1,337,013,370 atoms).
-- Cap: 33,000,000.08241991 QOIN; no premine.
+- Cap: 33,000,000 QOIN; no premine.
 - Target block spacing: 300 seconds; RandomX and scheduled ASERT adjustment.
 - Coinbase maturity: 60 blocks.
 - Soundform is independently reconstructed from block data; audio playback does not authorize issuance.

@@ -27,11 +27,21 @@ pub fn fair_network(net: Hash) -> bool {
 pub fn genesis_network(net: Hash) -> bool {
     genesis::network() == Some(net)
 }
-/// Charter chains can raise difficulty. QOIN mainnet gets the same pace with
-/// its new network id; today's id still spells out the original 300/172800.
+/// Charter chains and QOIN mainnet can raise difficulty (300 s minimum, 330 s
+/// aim, one-hour half-life). The older test networks keep the original pace.
 fn pace(net: Hash) -> Pace {
-    if genesis_network(net) { STEERED_PACE } else { ORIGINAL_PACE }
+    if genesis_network(net) || net == mainnet_id() { STEERED_PACE } else { ORIGINAL_PACE }
 }
+/// QOIN mainnet's first two blocks need about 262,000 hashes each, not the
+/// test chains' 8, so a chain hours old can't be rewritten on one CPU core
+/// in seconds. ASERT moves it from there.
+pub const MAINNET_START: u64 = 0x1e40_0000;
+fn start(net: Hash) -> u64 {
+    if net == mainnet_id() { MAINNET_START } else { START }
+}
+/// No QOIN mainnet genesis is pinned yet. Make one only after review, and pin
+/// its full bytes here.
+const MAINNET_GENESIS: Option<&str> = None;
 /// Load the charter file named by QOIN_CHARTER.
 pub fn load_charter() -> Result<&'static genesis::Charter, String> {
     use std::io::Read;
@@ -629,7 +639,7 @@ impl State {
             return Ok(BITS);
         }
         if self.next < 2 {
-            return Ok(START);
+            return Ok(start(self.net));
         }
         // Parent is self.next-1 intervals after the height-zero anchor.
         let elapsed = i64::try_from(
@@ -641,7 +651,7 @@ impl State {
         let height = i64::try_from(self.next - 2).map_err(|_| "height overflow")?;
         let target = paced_target(
             pace(self.net),
-            U256::from_be_bytes(decode(START).unwrap()),
+            U256::from_be_bytes(decode(start(self.net)).unwrap()),
             elapsed,
             height,
             U256::from_be_bytes(decode(BITS).unwrap()),
@@ -931,6 +941,14 @@ impl State {
         Ok(next)
     }
     pub fn verify(&self, b: &Block, worker: &mut Worker) -> R<Self> {
+        // Only a pinned, reviewed genesis opens mainnet. Never auto-select the first peer's.
+        if self.net == mainnet_id() && self.next == 0 {
+            match MAINNET_GENESIS {
+                None => return Err("no QOIN mainnet genesis is pinned yet"),
+                Some(pinned) if hex::encode(b.bytes()) != pinned => return Err("wrong QOIN mainnet genesis"),
+                Some(_) => {}
+            }
+        }
         if monetary_network(self.net) && b.salt == EMPTY {
             return Err("unsealed QOIN challenge");
         }
@@ -938,13 +956,6 @@ impl State {
             return Err("unsealed QTST challenge");
         }
         let next = self.transition(b)?;
-        // Pin the full disposable rehearsal block. Never auto-select the first peer's genesis.
-        if self.net == mainnet_id()
-            && self.next == 0
-            && hex::encode(b.bytes()) != include_str!("../../../scripts/rc-genesis.hex").trim()
-        {
-            return Err("wrong QOIN candidate genesis");
-        }
         if !worker.valid(&b.h, &self.net)? {
             return Err("invalid RandomX proof");
         }
@@ -1555,6 +1566,20 @@ fn registry_non_qtst_network_binding() {
 }
 
 #[test]
+fn mainnet_has_no_genesis_yet() {
+    let state = State::new(mainnet_id());
+    assert_ne!(mainnet_id(), qoin_primitives::rc_id());
+    assert_eq!(state.bits(), Ok(MAINNET_START));
+    let mut worker = Worker::default();
+    // The retired RC fixture and any freshly made block 0 are both refused.
+    let raw = hex::decode(include_str!("../../../scripts/rc-genesis.hex").trim()).unwrap();
+    assert!(state.verify(&Block::parse(&raw).unwrap(), &mut worker).is_err());
+    let b = state.template([1; 32], None, GENESIS_FLOOR).unwrap();
+    assert_eq!(b.h.compact_target_u64, MAINNET_START);
+    assert_eq!(state.verify(&b, &mut worker).err(), Some("no QOIN mainnet genesis is pinned yet"));
+}
+
+#[test]
 fn candidate_subsidy_and_maturity() {
     let mut state = State::new(mainnet_id());
     let mut b = state.template([1; 32], None, GENESIS_FLOOR).unwrap();
@@ -1618,7 +1643,7 @@ mod genesis_tests {
         for k in &locks {
             text += &format!("invite-key={}\n", hex::encode(k));
         }
-        let mut payers: Vec<_> = (0..5).map(|_| qoin_crypto::create(ML).unwrap()).collect();
+        let mut payers: Vec<_> = (0..3).map(|_| qoin_crypto::create(ML).unwrap()).collect();
         payers.sort_by_key(|sk| id(sk));
         for sk in &payers {
             text += &format!("payout-key={}\n", hex::encode(id(sk)));
@@ -1685,9 +1710,16 @@ mod genesis_tests {
         assert_eq!(after(charter.network, 1200, 300), 1024 * start);
         assert_eq!(after(charter.network, 100_000, 300), work(FLOOR).unwrap());
         assert!(after(charter.network, 120, 345) < start);
-        for net in [rehearsal_id(), om_id(), qtst(), mainnet_id()] {
+        for net in [rehearsal_id(), om_id(), qtst()] {
             assert_eq!(after(net, 1200, 300), start);
         }
+        // Mainnet steers the same way from a much higher start.
+        let high = work(MAINNET_START).unwrap();
+        assert_eq!(high, 262_143);
+        assert_eq!(after(mainnet_id(), 0, 330), high);
+        assert_eq!(after(mainnet_id(), 120, 330), high);
+        assert_eq!(after(mainnet_id(), 120, 300), 2 * high + 1);
+        assert!(after(mainnet_id(), 120, 345) < high);
         let mut b1 = s1.template([1; 32], None, b0.h.timestamp + 300).unwrap();
         b1.set_tone(4).unwrap();
         while genesis::carrier(&b1.wave_seed()) == charter.tone {
@@ -1727,10 +1759,10 @@ mod genesis_tests {
         let mut stranger = b1.clone();
         stranger.miner = [9; 32];
         assert_eq!(admits(&members, &stranger), Err("not invited"));
-        payouts_need_three_of_the_five(&s1, &payers, &keys[0], &mut worker);
+        payouts_need_two_of_the_three(&s1, &payers, &keys[0], &mut worker);
     }
     /// Continues the charter chain above from its genesis.
-    fn payouts_need_three_of_the_five(s1: &State, payers: &[Secret], outsider: &Secret, worker: &mut Worker) {
+    fn payouts_need_two_of_the_three(s1: &State, payers: &[Secret], outsider: &Secret, worker: &mut Worker) {
         use payout::{Part, APPROVAL_BLOCKS};
         let net = s1.net;
         let to = [8; 32];
@@ -1774,43 +1806,43 @@ mod genesis_tests {
             assert!(s.available(&p).is_err());
         }
 
-        // Two approvals pay nothing, and one key can't approve twice.
+        // One approval pays nothing, and one key can't approve twice.
         let a = step(s1, good.clone()).unwrap();
         assert_eq!(step(&a, yes(&a, 0, t, to, amount)).err(), Some("this key already approved this payout"));
-        let b = step(&a, yes(&a, 1, t, to, amount)).unwrap();
-        assert!(b.payouts.paid.is_empty() && b.coins.values().all(|c| c.owner != to));
-        assert_eq!(b.training, 3 * 133_701_337);
-        // Other amounts, addresses or parts don't add up with them.
-        for p in [yes(&b, 2, t, to, amount - 1), yes(&b, 2, t, [9; 32], amount), yes(&b, 2, Part::Audit, to, amount)] {
-            assert!(step(&b, p).unwrap().payouts.paid.is_empty());
+        assert!(a.payouts.paid.is_empty() && a.coins.values().all(|c| c.owner != to));
+        assert_eq!(a.training, 2 * 133_701_337);
+        // Other amounts, addresses or parts don't add up with it.
+        for p in [yes(&a, 1, t, to, amount - 1), yes(&a, 1, t, [9; 32], amount), yes(&a, 1, Part::Audit, to, amount)] {
+            assert!(step(&a, p).unwrap().payouts.paid.is_empty());
         }
         // Changing one's mind takes the first approval back.
-        let moved = step(&b, yes(&b, 1, t, [9; 32], amount)).unwrap();
-        assert!(step(&moved, yes(&moved, 2, t, to, amount)).unwrap().payouts.paid.is_empty());
+        let moved = step(&a, yes(&a, 0, t, [9; 32], amount)).unwrap();
+        assert!(step(&moved, yes(&moved, 1, t, to, amount)).unwrap().payouts.paid.is_empty());
 
-        // The third pays, once, mined and checked in full.
-        let third = yes(&b, 4, t, to, amount);
-        let mut mined = block(&b, Some(third.clone())).unwrap();
+        // The second pays, once, mined and checked in full.
+        let second = yes(&a, 2, t, to, amount);
+        let mut mined = block(&a, Some(second.clone())).unwrap();
         seal(&mut mined, worker);
-        let c = b.verify(&Block::parse(&mined.bytes()).unwrap(), worker).unwrap();
-        let coin = &c.coins[&third.id(&net)];
-        assert_eq!((coin.owner, coin.value, coin.unlock), (to, amount, b.next + 60));
-        assert_eq!((c.training, c.audit), (4 * 133_701_337 - amount, 4 * 66_850_668));
-        assert_eq!(c.issued, 4 * 1_337_013_370);
+        let c = a.verify(&Block::parse(&mined.bytes()).unwrap(), worker).unwrap();
+        let coin = &c.coins[&second.id(&net)];
+        assert_eq!((coin.owner, coin.value, coin.unlock), (to, amount, a.next + 60));
+        assert_eq!((c.training, c.audit), (3 * 133_701_337 - amount, 3 * 66_850_668));
+        assert_eq!(c.issued, 3 * 1_337_013_370);
         assert_eq!((c.payouts.serial(t), c.payouts.serial(Part::Audit), c.payouts.standing(c.next).count()), (1, 0, 0));
         // A still-anchored approval from that payout can't start another.
-        let second = yes(&a, 1, t, to, amount);
-        assert!(c.window_ok(&second).is_ok());
-        assert_eq!(step(&c, second).err(), Some("approval is for another payout"));
+        let again = yes(&a, 1, t, to, amount);
+        assert!(c.window_ok(&again).is_ok());
+        assert_eq!(step(&c, again).err(), Some("approval is for another payout"));
 
         // Approvals lapse.
+        let b = step(&a, yes(&a, 1, t, [9; 32], amount)).unwrap();
         let mut late = b.clone();
         late.next = s1.next + APPROVAL_BLOCKS;
         assert_eq!(late.payouts.standing(late.next).count(), 2);
         assert_eq!(late.payouts.standing(late.next + 1).count(), 1);
         a_reward_sheet_pays_line_by_line(&c, payers, outsider);
     }
-    /// Two Frozen AI runners on one sheet: each line needs three of the five,
+    /// Two Frozen AI runners on one sheet: each line needs two of the three,
     /// and a line nobody approved pays nobody.
     fn a_reward_sheet_pays_line_by_line(c: &State, payers: &[Secret], outsider: &Secret) {
         use payout::Part;
@@ -1834,16 +1866,14 @@ mod genesis_tests {
         assert_eq!(step(c, outsider).err(), Some("not one of the payout keys the genesis named"));
         let mut s = c.clone();
         for (line, (to, amount)) in sheet.lines.iter().enumerate() {
-            for n in [0, 2] {
-                s = step(&s, &payers[n]).unwrap();
-            }
-            assert!(s.coins.values().all(|coin| coin.owner != *to), "two approvals paid line {line}");
-            s = step(&s, &payers[3]).unwrap();
+            s = step(&s, &payers[0]).unwrap();
+            assert!(s.coins.values().all(|coin| coin.owner != *to), "one approval paid line {line}");
+            s = step(&s, &payers[2]).unwrap();
             let coin = s.coins.values().find(|coin| coin.owner == *to).unwrap();
             assert_eq!(coin.value, *amount);
         }
         assert_eq!(sheet.next(s.payouts.serial(t), &made(&s)).unwrap(), None);
-        assert_eq!(c.training + 6 * 133_701_337 - s.training, sheet.total().unwrap());
+        assert_eq!(c.training + 4 * 133_701_337 - s.training, sheet.total().unwrap());
     }
 }
 

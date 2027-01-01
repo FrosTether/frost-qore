@@ -14,14 +14,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LOCKED = {
     'INITIAL_REWARD_ATOMS': 1_337_013_370,
-    'MAX_SUPPLY_ATOMS': 3_300_000_008_241_991,
+    'MAX_SUPPLY_ATOMS': 3_300_000_000_000_000,
     'PREMINE_ATOMS': 0,
     'EPOCH_BLOCKS': 596_364,
     'DECAY_NUM': 758_379,
     'DECAY_DEN': 1_000_000,
     'ACTIVE_EPOCHS': 73,
     'TERMINAL_HEIGHT': 43_534_572,
-    'TERMINAL_DUST_ATOMS': 11_098_978_495,
+    'TERMINAL_DUST_ATOMS': 11_090_736_504,
     'COINBASE_MATURITY': 60,
 }
 
@@ -50,12 +50,24 @@ def audit(root):
     if not match:
         raise ValueError('candidate network-ID derivation changed; review required')
     candidate_network = hashlib.sha3_256(match[1].encode('ascii')).hexdigest()
+    for part in ('/3300000000000000/', '/min300-aim330-half3600/', '/0104'):
+        if part not in match[1]:
+            raise ValueError('mainnet network id does not spell out ' + part.strip('/'))
+    retired = re.search(r'pub fn rc_id\(\) -> Hash\s*\{\s*hash\(&\[b"([^"\\]+)"\]\)', primitive)
+    if not retired:
+        raise ValueError('retired QOIN-RC id derivation changed; review required')
+    retired_network = hashlib.sha3_256(retired[1].encode('ascii')).hexdigest()
+    if retired_network == candidate_network:
+        raise ValueError('mainnet still uses the retired QOIN-RC id')
+    # The retired RC fixture stays as test data; it must name the retired id, never mainnet.
     fixture = bytes.fromhex((root / 'scripts/rc-genesis.hex').read_text())
-    if len(fixture) < 144 or fixture[:4] != b'QOIN' or fixture[24:56].hex() != candidate_network or int.from_bytes(fixture[136:144], 'little') != values['INITIAL_REWARD_ATOMS']:
-        raise ValueError('candidate fixture does not match network or subsidy')
+    if len(fixture) < 144 or fixture[:4] != b'QOIN' or fixture[24:56].hex() != retired_network or int.from_bytes(fixture[136:144], 'little') != values['INITIAL_REWARD_ATOMS']:
+        raise ValueError('retired RC fixture does not match its network or subsidy')
     blockers = []
-    if 'rc-genesis.hex' in consensus or 'rc-genesis.hex' in node:
-        blockers.append('Disposable candidate genesis is pinned; publish and approve a distinct production charter and genesis.')
+    if 'rc-genesis.hex' in node:
+        blockers.append('Node still loads the disposable RC genesis; remove it.')
+    if 'const MAINNET_GENESIS: Option<&str> = None;' in consensus:
+        blockers.append('No QOIN mainnet genesis is pinned yet; make one only after review, then pin it.')
     limit = re.search(r'const LIMIT: usize = (\d+);', node)
     if limit:
         blockers.append('Node has an entry limit of ' + limit[1] + '; replace bounded in-memory ledger with durable, crash-safe scalable storage.')
