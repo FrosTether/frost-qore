@@ -386,16 +386,18 @@ impl Chain {
             ["tape", n] => Ok(hex::encode(self.at(n.parse()?)?.tape)),
             ["wait"] => Ok("0".to_owned()),
             ["template", miner, payment, rest @ ..] if rest.len() <= 1 => {
-                let tx = if *payment == "-" {
-                    None
-                } else {
-                    Some(Payment::parse(&hex::decode(payment)?)?)
-                };
+                let raw = if *payment == "-" { vec![] } else { hex::decode(payment)? };
                 let strict = phased(s.net);
                 let ts = now()?
                     .checked_add(if strict { 300 } else { 0 })
                     .ok_or("clock")?;
-                let mut b = s.template(parse_hash(miner)?, tx, ts)?;
+                let mut b = if raw.is_empty() {
+                    s.template(parse_hash(miner)?, None, ts)?
+                } else if raw.starts_with(&qoin_consensus::recovery::SLH192.to_be_bytes()) {
+                    s.template_recovery(parse_hash(miner)?, qoin_consensus::recovery::Recovery::parse(&raw)?, ts)?
+                } else {
+                    s.template(parse_hash(miner)?, Some(Payment::parse(&raw)?), ts)?
+                };
                 if qoin_consensus::shared_network(s.net) {
                     let closed = qoin_consensus::fair_network(s.net);
                     b.include_shares(if closed { self.ready.1.list() } else { self.pending.list() })?;

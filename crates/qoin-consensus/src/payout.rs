@@ -50,6 +50,10 @@ impl Payouts {
     pub fn serial(&self, part: Part) -> u64 {
         self.paid.iter().filter(|p| p.part == part).count() as u64
     }
+    /// Drop every standing approval by `signer`, as when its key is replaced.
+    pub(crate) fn forget(&mut self, signer: &Hash) {
+        self.approvals.retain(|(_, s), _| s != signer);
+    }
     /// Approvals that still count in the block at `height`.
     pub fn standing(&self, height: u64) -> impl Iterator<Item = (Part, Hash, &Approval)> {
         self.approvals
@@ -109,7 +113,11 @@ impl State {
     pub(super) fn check_approval(&self, t: &Payment, part: Part, serial: u64) -> R<Hash> {
         let charter = self.payout_charter()?;
         let signer = lock(ML, &t.key)?;
-        if !charter.payout_keys.contains(&signer) {
+        if self.replaced.contains_key(&signer) {
+            return Err("this key was replaced by its recovery key");
+        }
+        // A recovered payout key's role passes to the key that replaced it.
+        if !charter.payout_keys.iter().any(|k| self.holder(*k) == signer) {
             return Err("not one of the payout keys the genesis named");
         }
         if serial != self.payouts.serial(part) {

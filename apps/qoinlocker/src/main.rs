@@ -121,6 +121,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  println!("{name} {}",hex::encode(owner));
  }
  ["new",path]=>println!("{}",hex::encode(new(Path::new(path),password()?.as_bytes())?)),
+ // Offline recovery key (SLH-DSA-SHAKE-192s). Prints the lock a guard names.
+ ["new-recovery",path]=>println!("{}",hex::encode(qoin_wallet::new_recovery(Path::new(path),password()?.as_bytes())?)),
+ ["recovery-address",path]=>println!("{}",hex::encode(qoin_wallet::recovery_address(&qoin_wallet::unlock_recovery(Path::new(path),password()?.as_bytes())?)?)),
+ ["backup-recovery",src,dst]=>println!("{}",hex::encode(qoin_wallet::backup_recovery(Path::new(src),Path::new(dst),password()?.as_bytes())?)),
+ // Name RECOVERY_LOCK as WALLET's recovery key. Once per key; mine it within three blocks.
+ ["guard",port,path,recovery,out]=>{
+ let status=rpc(*port,"status")?;
+ let f:Vec<_>=status.split_whitespace().collect();
+ if f.len()!=7 {return Err("node reply".into())}
+ let sk=unlock(Path::new(path),password()?.as_bytes())?;
+ let t=Payment::guard(&parse_hash(f[1])?,parse_hash(f[3])?,&sk,parse_hash(recovery)?)?;
+ save(Path::new(out),&t.bytes())?;
+ eprintln!("{} names recovery key {}. Mine it within three blocks.",hex::encode(address(&sk)?),recovery);
+ }
+ // Signed with the recovery key: OLD is replaced by NEW. Mine it within three blocks.
+ ["recover",port,recovery_key,old,new_lock,out]=>{
+ let status=rpc(*port,"status")?;
+ let f:Vec<_>=status.split_whitespace().collect();
+ if f.len()!=7 {return Err("node reply".into())}
+ let rk=qoin_wallet::unlock_recovery(Path::new(recovery_key),password()?.as_bytes())?;
+ let r=qoin_consensus::recovery::Recovery::sign(&parse_hash(f[1])?,parse_hash(f[3])?,&rk,parse_hash(old)?,parse_hash(new_lock)?)?;
+ save(Path::new(out),&r.bytes())?;
+ eprintln!("Replaces {old} with {new_lock}. Mine it within three blocks.");
+ }
  ["address",path]=>println!("{}",hex::encode(address(&unlock(Path::new(path),password()?.as_bytes())?)?)),
  ["restore"|"backup",src,dst]=>println!("{}",hex::encode(restore(Path::new(src),Path::new(dst),password()?.as_bytes())?)),
  [cmd @ ("balance"|"coins"),port,owner]=>println!("{}",rpc(*port,&format!("{cmd} {owner}"))?),
