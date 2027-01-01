@@ -4,6 +4,10 @@ Open [index.html](index.html) locally in a browser. The simulator runs offline a
 
 Choose a preset and press **Run shots**. For the Bell pair, only 00 and 11 should appear. For Opposite, only 01 and 10 should appear. Independent gives four equally likely outcomes. Reset to 00 gives only 00. Counts fluctuate with each batch.
 
+The page uses dark text on white with large buttons, so it reads well on a phone. The left bit of each outcome is q0.
+
+To check the math, run `node --test google-qore.test.mjs` in this folder. It needs Node 22 and nothing else.
+
 This educational app has no connection to wallet keys, consensus, mining, or the source of randomness used by the node.
 
 ## Source history
