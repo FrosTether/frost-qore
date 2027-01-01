@@ -4,27 +4,51 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Google-Qore · Finux Quantum</title>
 <style>
-*{box-sizing:border-box}body{margin:auto;padding:26px 5%;max-width:1040px;background:#05090e;color:#edfaff;font:16px system-ui}header,nav,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-header,footer,small,label{font:12px monospace;letter-spacing:1px;color:#9eb5c6}b,span,output{color:#52f4ed}h1{font-size:clamp(40px,8vw,78px);letter-spacing:-.065em;margin:36px 0 0}p{color:#b3c6d6;line-height:1.5;margin:7px 0 21px}
-section{background:#0b131d;border:1px solid #233440;border-radius:20px;padding:clamp(14px,3vw,28px);margin:16px 0}button,select{font:inherit;color:inherit;background:#122231;border:1px solid #304352;padding:12px;border-radius:11px;cursor:pointer}button:hover,button[aria-pressed=true]{border-color:#51e4dc;color:#73fff9}button:focus-visible,input:focus-visible{outline:3px solid orange}#run,#run:hover{background:#62f6ea;color:#002125;font-weight:700;flex:1}nav{justify-content:start}svg{width:100%;display:block;max-height:195px;color:#65eee5;font:17px monospace}input{accent-color:#60f2ea;width:100%;margin:18px 0}h2{font-size:20px;margin:0}#bars div{display:grid;grid-template-columns:30px 1fr 63px 44px;gap:7px;align-items:center;text-align:right;margin:18px 0;font:14px monospace}i{display:block;background:#203240;border-radius:6px;height:13px;position:relative}em{display:block;background:#54e8de;height:100%;border-radius:6px}u{position:absolute;width:3px;background:#ffad62;top:-4px;height:21px}footer{line-height:1.7;margin:20px 0}strong{color:#ffad62}select{font-size:15px}
+/* Bright and large: dark text on white, big tap targets, strong outlines. */
+*{box-sizing:border-box}
+body{margin:auto;padding:22px 5% 40px;max-width:1040px;background:#fff;color:#111;font:20px/1.45 system-ui,sans-serif}
+header,nav,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,footer,small,label{font:700 16px system-ui,sans-serif;letter-spacing:.5px;color:#333}
+header b{color:#0b57d0}
+h1{font-size:clamp(44px,9vw,80px);letter-spacing:-.04em;margin:28px 0 0;line-height:1}h1 span{color:#0b57d0}
+p{color:#222;line-height:1.5;margin:10px 0 22px}
+section{background:#fff;border:3px solid #111;border-radius:20px;padding:clamp(16px,3vw,28px);margin:18px 0}
+button,select{font:700 20px system-ui,sans-serif;color:#111;background:#fff;border:3px solid #111;min-height:56px;padding:10px 18px;border-radius:14px;cursor:pointer}
+button:hover{background:#eef3ff}
+button[aria-pressed=true]{background:#0b57d0;border-color:#0b57d0;color:#fff}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:4px solid #c2410c;outline-offset:3px}
+#run{background:#c2410c;border-color:#7c2d12;color:#fff;flex:1}#run:hover{background:#9a3412}
+nav{justify-content:start}
+svg{width:100%;display:block;max-height:230px;color:#0b57d0;font:700 20px system-ui,sans-serif}
+input{accent-color:#0b57d0;width:100%;height:40px;margin:12px 0 18px}
+h2{font-size:26px;margin:0}
+output{font-size:24px;font-weight:800;color:#0b57d0}
+#bars div{display:grid;grid-template-columns:3ch 1fr 7ch 6ch;gap:10px;align-items:center;text-align:right;margin:18px 0;font:700 20px ui-monospace,Menlo,monospace}
+i{display:block;background:#e5e7eb;border:2px solid #111;border-radius:8px;height:26px;position:relative;overflow:visible}
+em{display:block;background:#0b57d0;height:100%;border-radius:5px}
+u{position:absolute;width:6px;margin-left:-3px;background:#c2410c;top:-8px;height:38px;border-radius:2px}
+#bars span{color:#0b57d0}strong{color:#c2410c}
+#summary{font-size:22px;font-weight:700}
+details{margin:18px 0;font-size:20px}summary{cursor:pointer;font-weight:800;min-height:44px}code{background:#f1f1f1;border:1px solid #999;border-radius:6px;padding:1px 6px}
+footer{line-height:1.7;margin:20px 0}
 </style>
-<header><b>❄ FINUX / QUANTUM</b> LOCAL SIMULATOR · v0.1.0</header>
+<header><b>❄ FINUX / QUANTUM</b> LOCAL SIMULATOR · v0.2.0</header>
 <h1>Google<span>-Qore</span></h1>
 <p>Build a pair of qubits. Compare the predicted probabilities with a batch of simulated measurements.</p>
-<nav aria-label="Circuit presets"><button>Bell pair</button><button>Opposite</button><button>Independent</button><button>Reset to 00</button></nav>
+<nav aria-label="Circuit presets" id="presets"><button>Bell pair</button><button>Opposite</button><button>Independent</button><button>Reset to 00</button></nav>
 <section>
 <div class="row"><h2>Two-qubit circuit</h2><small>READ LEFT → RIGHT</small></div>
 <svg viewBox="0 0 390 155" role="img" aria-label="Circuit diagram">
-<path d="M50 44H372M50 114H372" stroke="#496578" stroke-width="2"/>
+<path d="M50 44H372M50 114H372" stroke="#111" stroke-width="3"/>
 <g fill="currentColor"><text x="0" y="49">q0</text><text x="0" y="119">q1</text></g>
-<g fill="#103537" stroke="currentColor"><rect x="62" y="23" width="100" height="42" rx="8"/><g id="link"><path d="M210 44V114" stroke-width="2"/><circle cx="210" cy="44" r="6" fill="currentColor"/><circle cx="210" cy="114" r="17"/><path d="M193 114H227M210 97V131"/></g><rect id="box" x="253" y="93" width="70" height="42" rx="8"/></g>
-<g text-anchor="middle" fill="#edfaff"><text id="rot" x="112" y="50"></text><text id="gate" x="288" y="120"></text><text x="360" y="37">M</text><text x="360" y="107">M</text></g></svg>
+<g fill="#eef3ff" stroke="currentColor" stroke-width="3"><rect x="62" y="23" width="100" height="42" rx="8"/><g id="link"><path d="M210 44V114" stroke-width="2"/><circle cx="210" cy="44" r="6" fill="currentColor"/><circle cx="210" cy="114" r="17"/><path d="M193 114H227M210 97V131"/></g><rect id="box" x="253" y="93" width="70" height="42" rx="8"/></g>
+<g text-anchor="middle" fill="#111"><text id="rot" x="112" y="50"></text><text id="gate" x="288" y="120"></text><text x="360" y="37">M</text><text x="360" y="107">M</text></g></svg>
 <div class="row"><label for="angle">Q0 · Y ROTATION</label><output id="degrees" for="angle"></output></div>
 <input type="range" id="angle" min="0" max="180" value="90">
 <nav><button id="cx">CNOT</button><button id="x">X on q1</button><button id="h">H on q1</button></nav>
 </section>
 <section>
-<div class="row"><h2>Outcomes</h2><small><span>━ THEORY</span> &nbsp; <strong>┃ SAMPLE</strong></small></div>
+<div class="row"><h2>Outcomes</h2><small><span>▬ Theory</span> &nbsp; <strong>┃ Sample</strong> &nbsp; Left bit is q0</small></div>
 <div id="bars" aria-live="polite"></div>
 <p id="summary"></p>
 <div class="row"><select aria-label="Measurements" id="shots"><option>128</option><option selected>1024</option><option>8192</option></select><button id="run">Run shots</button><button id="save">Export Cirq ↓</button></div>
@@ -32,11 +56,13 @@ section{background:#0b131d;border:1px solid #233440;border-radius:20px;padding:c
 <details><summary>Run the circuit in Python</summary><p>Install Cirq with <code>python -m pip install cirq</code>. Export the current circuit and run <code>python google_qore.py</code>. Each run samples independently. The first bit is q0. The orange marker shows the measured share and the last column shows counts.</p></details>
 <footer>Independent Finux project · No Google affiliation<br>Runs offline · No hardware access or cookies</footer>
 <script>
-const el=id=>document.getElementById(id), buttons=[...document.querySelectorAll('nav:first-of-type button')].slice(0,4)
+const el=id=>document.getElementById(id), buttons=[...document.querySelectorAll('#presets button')]
 const presets=[[90,true,''],[90,true,'X'],[90,false,'H'],[0,false,'']]
 let controlled=true,extra='',prob
-function render(){
- const a=+el('angle').value, t=a*Math.PI/360
+// math:start (tests read this part)
+// Amplitudes for 00, 01, 10, 11, where the left bit is q0: Ry(a) on q0, then CNOT, then X or H on q1.
+function probabilities(a,controlled,extra){
+ const t=a*Math.PI/360
  let v=[Math.cos(t),0,Math.sin(t),0]
  if(controlled) [v[2],v[3]]=[v[3],v[2]]
  for(const j of [0,2]){
@@ -44,7 +70,21 @@ function render(){
    if(extra==='X') [v[j],v[j+1]]=[r,l]
    if(extra==='H') [v[j],v[j+1]]=[(l+r)/Math.SQRT2,(l-r)/Math.SQRT2]
  }
- prob=v.map(n=>n*n)
+ return v.map(n=>n*n)
+}
+function sample(prob,n,rand=Math.random){
+ const counts=[0,0,0,0]
+ for(let j=0;j<n;j++){
+   let r=rand(),k=0
+   while(k<3&&r>=prob[k])r-=prob[k++]
+   counts[k]++
+ }
+ return counts
+}
+// math:end
+function render(){
+ const a=+el('angle').value
+ prob=probabilities(a,controlled,extra)
  buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(presets[i].join()===[a,controlled,extra].join())))
  for(const [id,on] of [['cx',controlled],['x',extra==='X'],['h',extra==='H']])el(id).setAttribute('aria-pressed',String(on))
  el('rot').textContent='Ry '+a+'°'
@@ -56,22 +96,14 @@ function render(){
 }
 function results(counts){
  const n=+el('shots').value
- el('bars').innerHTML=prob.map((p,i)=>'<div>'+i.toString(2).padStart(2,'0')+'<i><em style="width:'+100*p+'%"></em>'+(counts?'<u style="left:'+100*counts[i]/n+'%"></u>':'')+'</i><span>'+(100*p).toFixed(1)+'%</span><strong>'+(counts?counts[i]:'–')+'</strong></div>').join('')
+ el('bars').innerHTML=prob.map((p,i)=>'<div>'+i.toString(2).padStart(2,'0')+'<i><em style="width:'+100*p+'%"></em>'+(counts?'<u style="left:'+100*counts[i]/n+'%" title="'+counts[i]+' of '+n+'"></u>':'')+'</i><span>'+(100*p).toFixed(1)+'%</span><strong>'+(counts?counts[i]:'–')+'</strong></div>').join('')
  el('summary').textContent=counts?(counts[0]+counts[3])+' of '+n+' measurements had matching bits.':'Expected matching bits · '+((prob[0]+prob[3])*100).toFixed(1)+'%'
 }
 buttons.forEach((b,i)=>b.onclick=()=>{[el('angle').value,controlled,extra]=presets[i];render()})
 el('angle').oninput=el('shots').onchange=render
 el('cx').onclick=()=>{controlled=!controlled;render()}
 for(const g of ['X','H'])el(g.toLowerCase()).onclick=()=>{extra=extra===g?'':g;render()}
-el('run').onclick=()=>{
- const counts=[0,0,0,0]
- for(let j=0;j<+el('shots').value;j++){
-   let r=Math.random(),k=0
-   while(k<3&&r>=prob[k])r-=prob[k++]
-   counts[k]++
- }
- results(counts)
-}
+el('run').onclick=()=>results(sample(prob,+el('shots').value))
 el('save').onclick=()=>{
  const code=['import math','import cirq','q0, q1 = cirq.LineQubit.range(2)','c = cirq.Circuit(cirq.ry(math.radians('+el('angle').value+')).on(q0))']
  if(controlled)code.push('c.append(cirq.CNOT(q0, q1))')

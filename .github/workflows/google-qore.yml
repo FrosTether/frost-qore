@@ -1,0 +1,20 @@
+name: google-qore
+on:
+  push:
+    paths: ["apps/google-qore/**", ".github/workflows/google-qore.yml"]
+  pull_request:
+    paths: ["apps/google-qore/**", ".github/workflows/google-qore.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/google-qore
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test google-qore.test.mjs
