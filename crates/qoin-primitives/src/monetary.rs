@@ -1,5 +1,5 @@
 pub const ATOMS_PER_QOIN: u64 = 100_000_000;
-pub const MAX_SUPPLY_ATOMS: u64 = 3_300_000_008_241_991;
+pub const MAX_SUPPLY_ATOMS: u64 = 3_300_000_000_000_000;
 // One schedule for every network (owner's choice, Dec 19 2026): the
 // WAVEnote V2 values in `mainnet` below. The old development schedule
 // (13.37082420 over 36 epochs) is retired.
@@ -9,7 +9,7 @@ pub const DECAY_NUM: u128 = 758_379;
 pub const DECAY_DEN: u128 = 1_000_000;
 pub const ACTIVE_EPOCHS: usize = 73;
 pub const TERMINAL_HEIGHT: u64 = 43_534_572;
-pub const TERMINAL_DUST_ATOMS: u64 = 11_098_978_495;
+pub const TERMINAL_DUST_ATOMS: u64 = 11_090_736_504;
 pub const COINBASE_MATURITY: u64 = 60;
 
 pub const EPOCH_REWARDS: [u64; ACTIVE_EPOCHS] = {
@@ -64,7 +64,7 @@ pub fn display(atoms: u64) -> String {
 /// authorize a genesis block: node validation must also verify PoW and identity.
 pub mod mainnet {
     pub const INITIAL_REWARD_ATOMS: u64 = 1_337_013_370;
-    pub const MAX_SUPPLY_ATOMS: u64 = 3_300_000_008_241_991;
+    pub const MAX_SUPPLY_ATOMS: u64 = 3_300_000_000_000_000;
     pub const PREMINE_ATOMS: u64 = 0;
     pub const ATOMS_PER_QOIN: u64 = 100_000_000;
     pub const EPOCH_BLOCKS: u64 = 596_364;
@@ -72,7 +72,7 @@ pub mod mainnet {
     pub const DECAY_DEN: u128 = 1_000_000;
     pub const ACTIVE_EPOCHS: usize = 73;
     pub const TERMINAL_HEIGHT: u64 = 43_534_572;
-    pub const TERMINAL_DUST_ATOMS: u64 = 11_098_978_495;
+    pub const TERMINAL_DUST_ATOMS: u64 = 11_090_736_504;
     pub const COINBASE_MATURITY: u64 = 60;
 
     pub const EPOCH_REWARDS: [u64; ACTIVE_EPOCHS] = {
@@ -129,6 +129,7 @@ pub mod mainnet {
     }
 
     const _: () = {
+        assert!(MAX_SUPPLY_ATOMS == super::MAX_SUPPLY_ATOMS);
         assert!(INITIAL_REWARD_ATOMS == super::INITIAL_REWARD_ATOMS);
         assert!(TERMINAL_HEIGHT == super::TERMINAL_HEIGHT);
         assert!(TERMINAL_DUST_ATOMS == super::TERMINAL_DUST_ATOMS);
@@ -163,6 +164,13 @@ pub mod mainnet {
                 full += reward * EPOCH_BLOCKS;
             }
             assert_eq!(full, 3_299_988_909_263_496);
+            assert_eq!(MAX_SUPPLY_ATOMS, 33_000_000 * ATOMS_PER_QOIN);
+            assert_eq!(block_subsidy_atoms(TERMINAL_HEIGHT), 11_090_736_504);
+            for excess in [1, 8_241_991] {
+                let over = TERMINAL_DUST_ATOMS + excess;
+                assert_eq!(issued_after_coinbase(TERMINAL_HEIGHT, 0, over, full), None);
+                assert!(!super::super::validate_coinbase_payout(TERMINAL_HEIGHT, 0, over));
+            }
             assert_eq!(
                 issued_after_coinbase(TERMINAL_HEIGHT, 0, TERMINAL_DUST_ATOMS, full),
                 Some(MAX_SUPPLY_ATOMS)
