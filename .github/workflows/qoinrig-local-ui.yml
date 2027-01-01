@@ -1,0 +1,40 @@
+name: QOINrig local verifying node and IceLynxer UI
+on:
+  pull_request:
+    paths:
+      - 'apps/icelynx/**'
+      - 'scripts/start-icelynxer-local.sh'
+      - '.github/workflows/qoinrig-local-ui.yml'
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup override set 1.88.0
+          cargo build --locked --release -p qoin-node -p icelynx
+      - name: Actual QOINrig local launch and read-only observer verification
+        run: |
+          set -euo pipefail
+          ICELYNXER_BIN_DIR="$PWD/target/release" ICELYNXER_DATA_ROOT="$RUNNER_TEMP/qoinrig" ICELYNXER_NODE_PORT=19301 ICELYNXER_WEB_PORT=19302 ICELYNXER_OPEN_BROWSER=no bash scripts/start-icelynxer-local.sh > "$RUNNER_TEMP/rig.log" 2>&1 &
+          rig=$!
+          trap 'kill "$rig" 2>/dev/null || true; cat "$RUNNER_TEMP/rig.log"' EXIT
+          for _ in $(seq 1 50); do curl --noproxy '*' -fsS http://127.0.0.1:19302/icelynxer -o "$RUNNER_TEMP/visual.html" 2>/dev/null && break; sleep 1; done
+          cmp apps/icelynx/src/icelynxer.html "$RUNNER_TEMP/visual.html"
+          curl --noproxy '*' -fsS http://127.0.0.1:19302/api/chain -o "$RUNNER_TEMP/chain.json"
+          python3 - "$RUNNER_TEMP/chain.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1]))
+          assert d["network"]=="OM-REHEARSAL" and d["network_id"]=="51f0fe8daeb58d7b664a95bb287f79a7e9476bb2d11a80ac19f491773a4809ed"
+          assert d["verified"] is True and d["height"]==0 and d["blocks"]==[] and d["issued"]=="0.00000000"
+          print("PASS local Qore verifier and actual IceLynxer visual served; zero blocks/zero issuance, no production claim")
+          PY
+          test -z "$(find "$RUNNER_TEMP/qoinrig" -type f -print -quit)"

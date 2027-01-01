@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IceLynxer · Frostchain observatory</title>
+<style>
+:root{color-scheme:dark;--bg:#020507;--panel:#081116;--panel2:#0b171f;--line:#1e3844;--ink:#ecfbff;--dim:#9db4c0;--cyan:#60e4fa;--mint:#87f1d5;--amber:#ffcb84;--darkcyan:#164a5b}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 47% 12%,#0c2028 0,transparent 62%),var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+button,input{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid #f5fcff;outline-offset:4px}button:disabled{opacity:.45;cursor:not-allowed}
+.wrap{max-width:1640px;margin:auto;padding:28px 42px 25px}.header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:18px}.brand{display:flex;align-items:center;gap:15px}.mark{width:52px;height:52px;flex-shrink:0}.eyebrow,.cap{font-size:11px;letter-spacing:.19em;text-transform:uppercase;font-weight:750;color:var(--dim)}h1{font-size:33px;line-height:1.05;letter-spacing:.02em;margin:2px 0 0;font-weight:740}h1 .accent{color:var(--cyan)}.badge{border:1px solid #68542d;color:var(--amber);background:#242118;border-radius:999px;padding:8px 13px;font-size:12px;font-weight:750;letter-spacing:.08em}.subhead{font-size:13px;color:var(--dim);margin:3px 0 0}
+.nodes{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}.node{background:linear-gradient(115deg,#0b151c,#071016);border:1px solid var(--line);border-radius:16px;padding:15px 20px;display:grid;grid-template-columns:1fr auto;gap:4px 14px;min-width:0}.node-title{display:flex;align-items:center;gap:12px}.device{height:36px;width:36px;border:1px solid #35525e;border-radius:10px;display:grid;place-items:center;color:var(--mint);background:#10232c}.device svg{width:22px;height:22px}.node h2{font-size:18px;margin:0}.node .cap{letter-spacing:.1em;font-size:10px}.status{align-self:start;border:1px solid #735a31;background:#2b2418;color:var(--amber);padding:6px 9px;border-radius:6px;font-size:11px;font-weight:800;letter-spacing:.05em;white-space:nowrap}.node-data{grid-column:1/-1;display:grid;grid-template-columns:minmax(95px,1fr) minmax(80px,1fr) minmax(100px,1.25fr);border-top:1px solid #1a313b;padding-top:9px;margin-top:5px;gap:14px}.node-data dt{color:var(--dim);font-size:11px;margin:0 0 2px;text-transform:uppercase;letter-spacing:.08em}.node-data dd{font-size:14px;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:650}.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.02em}.sync-note{grid-column:1/-1;color:var(--dim);font-size:11px;overflow-wrap:anywhere;min-height:17px}
+.main{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(300px,1fr);gap:14px;margin-bottom:14px}.panel{border:1px solid var(--line);border-radius:18px;background:linear-gradient(150deg,#0b1820,#070e13 80%);padding:17px 20px;min-width:0}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.panel h2{font-size:18px;margin:4px 0;font-weight:740}.small-tag{font-size:11px;color:var(--cyan);letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}.visual{display:grid;grid-template-columns:minmax(0,1fr) 165px;gap:10px;align-items:center}.solid{position:relative;min-width:0}.solid svg{display:block;width:100%;max-height:265px;overflow:visible}.meter-side{padding-left:12px;border-left:1px solid #1c3541}.big{font-size:31px;line-height:1;color:var(--cyan);font-weight:730;font-variant-numeric:tabular-nums}.units{font-size:13px;color:var(--dim);font-weight:600}.meter-side .cap{margin:12px 0 5px}.mint{color:var(--mint)!important}.divider{height:1px;background:#1f3845;margin:12px 0}.wave-top{display:flex;justify-content:space-between;gap:8px;align-items:end}.key{display:flex;gap:10px;color:var(--dim);font-size:11px;white-space:nowrap}.key span:before{content:"";display:inline-block;width:14px;height:2px;margin:0 4px 3px 0;background:var(--cyan)}.key span:last-child:before{background:var(--mint)}.wave{display:block;width:100%;height:auto;max-height:103px;background:#061015;border-radius:9px;margin-top:8px;border:1px solid #19333d}.wave-caption{font-size:11px;color:var(--dim);margin:6px 0 0}
+.tone-bank{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:13px 0 15px}.tone{background:#0a171d;border:1px solid #29434d;color:var(--ink);padding:8px 9px;border-radius:10px;text-align:left;min-height:51px}.tone span{display:block;font-size:10px;color:var(--dim);letter-spacing:.09em}.tone b{font-size:18px;letter-spacing:.02em}.tone em{font-style:normal;font-size:11px;color:var(--dim);margin-left:4px}.tone[aria-pressed=true]{border-color:var(--cyan);background:#0b3541;box-shadow:inset 0 0 0 1px #327686}.tone[aria-pressed=true] b,.tone[aria-pressed=true] span{color:var(--cyan)}
+.offsets{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:9px 0}.offset{border:1px solid #30444c;background:#0a171d;color:var(--ink);border-radius:10px;padding:8px 10px;text-align:left}.offset b{font-size:17px;color:var(--mint)}.offset span{display:block;font-size:11px;color:var(--dim);margin-top:3px;line-height:1.2}.offset[aria-pressed=true]{border-color:var(--mint);background:#12362f}.offset:disabled{opacity:.7}.offset-label{font-size:12px;color:var(--dim)}.note{font-size:12px;color:var(--dim);margin:9px 0 0;line-height:1.5}.note strong{color:var(--ink)}.tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:13px}.action{border:1px solid #31515e;border-radius:8px;background:#102530;color:var(--cyan);padding:9px 11px;font-size:12px;font-weight:750}.action.primary{background:#215748;border-color:#4a9b86;color:#e0fff5}.action:hover{border-color:var(--cyan)}#read-note{overflow-wrap:anywhere}
+.timeline-panel{padding:15px 20px}.timeline-head{display:flex;justify-content:space-between;gap:15px;align-items:flex-start}.clock{font-size:24px;color:var(--cyan);font-weight:750;font-variant-numeric:tabular-nums}.time-bar{height:16px;display:flex;border-radius:7px;overflow:hidden;position:relative;margin:15px 0 5px;background:#061116}.seg{border-right:2px solid #071118;flex-shrink:0}.seg.s0,.seg.s4{background:#b8eee2}.seg.s1{background:#3d8ba8}.seg.s2{background:#4da8ba}.seg.s3{background:#65ceb7}.playhead{position:absolute;top:0;bottom:0;width:3px;background:white;box-shadow:0 0 6px #fff;left:55%;transform:translateX(-1px)}.labels{display:grid;grid-template-columns:repeat(5,1fr);gap:7px}.tick{font-size:11px;color:var(--dim);border-left:2px solid #29434d;padding-left:8px}.tick b{display:block;font-size:12px;color:var(--ink);font-weight:650}.tick.active{border-color:#fff}.tick.active b{color:var(--cyan)}.scrubber{width:100%;height:28px;accent-color:var(--cyan);margin:7px 0 0}.footer{color:#92aab5;font-size:11px;display:flex;justify-content:space-between;gap:12px;margin:10px 4px 0;line-height:1.5}.report-status{font-size:12px;color:var(--amber);font-weight:650;text-align:right;max-width:70%}
+@media (min-width:1100px){
+.wrap{padding:22px 38px 18px}.header{margin-bottom:12px}.nodes{margin-bottom:12px}.node{padding:11px 16px}.node-data{margin:3px 0 0;padding-top:7px}.sync-note{min-height:15px}.main{gap:12px;margin-bottom:12px}.panel{padding:13px 16px}.visual svg{max-height:235px}.meter-side .cap{margin:7px 0 4px}.divider{margin:8px 0}.big{font-size:28px}.wave{max-height:90px}.tone-bank{gap:6px;margin:9px 0 11px}.tone{padding:6px 9px;min-height:44px}.offsets{gap:6px;margin:6px 0}.offset{padding:6px 9px}.tools{margin-top:8px;gap:6px}.action{padding:7px 9px;font-size:11px}.note{margin:6px 0 0;font-size:11.5px}.timeline-panel{padding:11px 16px}.time-bar{margin:10px 0 5px}.footer{margin-top:7px}
+}
+@media (max-width:1000px){.wrap{padding:20px 22px}.visual{grid-template-columns:minmax(0,1fr) 135px}.panel{padding:15px}.big{font-size:25px}.main{grid-template-columns:1fr 0.9fr}.key{font-size:10px}.tools .action{font-size:11px}}
+@media (max-width:720px){.wrap{padding:15px 12px}.main,.nodes{grid-template-columns:1fr}.header{align-items:flex-start;flex-wrap:wrap}h1{font-size:28px}.visual{grid-template-columns:minmax(0,1fr) 137px}.meter-side{padding-left:9px}.labels{grid-template-columns:1fr 1fr 1fr}.footer{flex-direction:column}.report-status{max-width:none;text-align:left}.timeline-head{align-items:flex-start}.key{white-space:normal}.status{font-size:10px}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="header">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 54 54" aria-hidden="true"><path d="M27 2 49 18 40 45 14 45 5 18Z" fill="#0b2630" stroke="#60e4fa" stroke-width="1.6"/><path d="m27 8 13 9-5 16H19l-5-16Z M27 8 27 2 M40 17 49 18 M35 33 40 45 M19 33 14 45 M14 17 5 18 M27 8 19 33 40 17 14 17 35 33 27 8" fill="none" stroke="#87f1d5" stroke-width="1.1" stroke-linejoin="round"/><circle cx="27" cy="24" r="2.8" fill="#e8ffff"/></svg>
+    <div><div class="eyebrow">FROSTCHAIN / SIGNAL OBSERVATORY</div><h1>Ice<span class="accent">Lynxer</span></h1><p class="subhead">Two device roles · one shared visual language</p></div>
+  </div>
+  <div class="badge" id="overall">DESIGN MODE · NOT SYNCED</div>
+</header>
+<section class="nodes" aria-label="Node observations">
+  <article class="node"><div class="node-title"><div class="device"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 6h12l3 8v3l-3 1-4-4h-4l-4 4-3-1v-3Z"/><path d="M6 10h5m-2.5-2.5v5M16 10h.1m2 2h.1" stroke-linecap="round"/></svg></div><div><div class="cap">01 · Intended node</div><h2>Xbox Series X / Dev Mode</h2></div></div><div class="status" id="xbox-state">NOT CONNECTED</div><dl class="node-data"><div><dt>Network</dt><dd id="xbox-network">—</dd></div><div><dt>Blocks reported</dt><dd id="xbox-height">—</dd></div><div><dt>Tip preview</dt><dd class="mono" id="xbox-tip">—</dd></div></dl><div class="sync-note" id="xbox-note">Native Xbox validator connection not supplied.</div></article>
+  <article class="node"><div class="node-title"><div class="device"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M2 20h20m-13-12 3 3-3 3m5 0h3"/></svg></div><div><div class="cap">02 · Intended node</div><h2>Ubuntu / Frost-Qore</h2></div></div><div class="status" id="ubuntu-state">NOT CONNECTED</div><dl class="node-data"><div><dt>Network</dt><dd id="ubuntu-network">—</dd></div><div><dt>Blocks reported</dt><dd id="ubuntu-height">—</dd></div><div><dt>Tip preview</dt><dd class="mono" id="ubuntu-tip">—</dd></div></dl><div class="sync-note" id="ubuntu-note">Read-only observer connection not supplied.</div></article>
+</section>
+<main class="main">
+  <section class="panel" aria-label="Visual signal core">
+    <div class="panel-head"><div><div class="cap">SIGNAL CORE</div><h2>Frost solid · dodecahedron</h2></div><div class="small-tag" id="seed-label">MANUAL PREVIEW · NO SEED</div></div>
+    <div class="visual">
+      <div class="solid"><svg id="solid" viewBox="0 0 500 300" role="img" aria-label="Projected regular dodecahedron with nine selectable carrier markers around it"><defs><radialGradient id="glow"><stop offset="0" stop-color="#1a7585" stop-opacity=".35"/><stop offset="1" stop-color="#041018" stop-opacity="0"/></radialGradient></defs><circle cx="250" cy="150" r="140" fill="url(#glow)"/><circle cx="250" cy="150" r="125" fill="none" stroke="#173643" stroke-width="1" stroke-dasharray="2 8"/><circle cx="250" cy="150" r="99" fill="none" stroke="#244a54" stroke-width=".8"/><path d="M250 15v270M111 150h278" stroke="#21424b" stroke-opacity=".38" stroke-dasharray="3 6"/><g id="shape"></g><g id="vertices"></g><g id="orbit"></g></svg></div>
+      <div class="meter-side"><div class="cap">LEFT / CARRIER</div><div class="big" id="left">528.00</div><span class="units">Hz</span><div class="divider"></div><div class="cap">RIGHT / CARRIER + Δ</div><div class="big mint" id="right">539.11</div><span class="units">Hz</span><div class="cap">OFFSET</div><div class="big mint" id="delta">11.11</div><span class="units">Hz</span></div>
+    </div>
+    <div class="wave-top"><div><div class="cap" id="stage-label">STAGE 04 · ALPHA-LIKE OFFSET</div><h2 style="font-size:15px">Analytical stereo trace</h2></div><div class="key"><span>Left</span><span>Right</span></div></div>
+    <svg class="wave" id="wave" viewBox="0 0 600 102" role="img" aria-label="Analytical waveform traces, visual only"><g stroke="#173541" stroke-width="1"><path d="M100 0v102M200 0v102M300 0v102M400 0v102M500 0v102"/><path d="M0 25h600M0 51h600M0 77h600"/></g><path id="wl" fill="none" stroke="#60e4fa" stroke-width="1.7" stroke-linejoin="round"/><path id="wr" fill="none" stroke="#87f1d5" stroke-width="1.7" stroke-linejoin="round"/></svg>
+    <p class="wave-caption" id="wave-caption">10 ms plot · dual traces from analytic sine formulas, not audio playback or proof of work.</p>
+  </section>
+  <section class="panel"><div class="panel-head"><div><div class="cap">FREQUENCY ATLAS</div><h2>Nine Solfeggio carriers</h2></div><div class="small-tag">Hz</div></div>
+    <div class="tone-bank" id="tones" role="group" aria-label="Choose preview carrier"></div>
+    <div class="panel-head"><div><div class="cap">Stereo difference</div><h2 style="font-size:16px">Offset stages</h2></div><span class="offset-label">Right = left + Δ</span></div>
+    <div class="offsets" id="offsets" role="group" aria-label="Preview offset stages">
+      <button class="offset" data-sec="36"><b>4.00 Hz</b><span>Delta / theta boundary</span></button>
+      <button class="offset" data-sec="111"><b>7.83 Hz</b><span>Schumann reference · theta/alpha vicinity</span></button>
+      <button class="offset" data-sec="223" data-variant="0"><b>10.10 Hz</b><span>Alpha-like · variant 0</span></button>
+      <button class="offset" data-sec="223" data-variant="1"><b>11.11 Hz</b><span>Alpha-like · variant 1</span></button>
+    </div>
+    <p class="note"><strong>Concept references, not health claims.</strong> The chain's seed normally selects the carrier (one of nine) and final offset variant. This preview changes visuals only.</p>
+    <div class="tools"><button class="action" id="observe">Read local Ubuntu observer</button><button class="action" id="use-seed" disabled>Use reported seed</button><button class="action" id="import">Import node observations</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
+    <p class="note" id="read-note">No node connection is assumed. Imported observations are not independently verified by this interface.</p>
+  </section>
+</main>
+<section class="panel timeline-panel"><div class="timeline-head"><div><div class="cap">QTST V4 · CANONICAL 300-SECOND WAVEFORM</div><h2>FrostSync continuity</h2></div><div><div class="clock" id="clock">02:45 / 05:00</div><div class="cap" style="text-align:right">SCRUB PREVIEW · NO MINING</div></div></div>
+<div class="time-bar" role="presentation"><div class="seg s0" style="width:1.333333%"></div><div class="seg s1" style="width:24.333333%"></div><div class="seg s2" style="width:24.333333%"></div><div class="seg s3" style="width:48.666667%"></div><div class="seg s4" style="width:1.333334%"></div><i class="playhead" id="head"></i></div>
+<div class="labels" id="labels"><div class="tick"><b>00:00–00:04</b>40 Hz incoming</div><div class="tick"><b>00:04–01:17</b>Δ 4.00 Hz · 73 s</div><div class="tick"><b>01:17–02:30</b>Δ 7.83 Hz · 73 s</div><div class="tick"><b>02:30–04:56</b>Δ 10.10 / 11.11 Hz · 146 s</div><div class="tick"><b>04:56–05:00</b>40 Hz outgoing</div></div>
+<input class="scrubber" id="time" type="range" min="0" max="300" step="1" value="165" aria-label="Waveform preview position in seconds"></section>
+<footer class="footer"><span>QTST v4 reference · 48,000 Hz stereo · signed 16-bit PCM · 14,400,000 frames · visual-only, no audio or wallet keys</span><span class="report-status" id="pair-note">NO PEER EVIDENCE · TWO INTENDED ROLES, NOT TWO VERIFIED NODES</span></footer>
+</div>
+<script>
+(function() {
+'use strict';
+const $=id=>document.getElementById(id), NS='http://www.w3.org/2000/svg';
+const TONES=[174,285,396,417,528,639,741,852,963], PHI=(1+Math.sqrt(5))/2, INV=1/PHI;
+const verts=[[-1,-1,-1],[-1,-1,1],[-1,1,-1],[-1,1,1],[1,-1,-1],[1,-1,1],[1,1,-1],[1,1,1],[0,-INV,-PHI],[-INV,-PHI,0],[-PHI,0,-INV],[0,-INV,PHI],[-INV,PHI,0],[-PHI,0,INV],[0,INV,-PHI],[INV,-PHI,0],[PHI,0,-INV],[0,INV,PHI],[INV,PHI,0],[PHI,0,INV]];
+const faces=[[1,9,0,10,13],[14,8,0,10,2],[4,8,0,9,15],[17,11,1,13,3],[15,9,1,11,5],[13,10,2,12,3],[18,12,2,14,6],[18,12,3,17,7],[5,15,4,16,19],[14,8,4,16,6],[17,11,5,19,7],[19,16,6,18,7]];
+const stages=[{end:4,delta:0,name:'STAGE 01 · 40 HZ INCOMING SYNC',sync:true},{end:77,delta:4,name:'STAGE 02 · DELTA / THETA BOUNDARY'},{end:150,delta:7.83,name:'STAGE 03 · SCHUMANN REFERENCE'},{end:296,delta:null,name:'STAGE 04 · ALPHA-LIKE OFFSET'},{end:301,delta:0,name:'STAGE 05 · 40 HZ OUTGOING SYNC',sync:true}];
+let state={tone:528,variant:1,sec:165,seed:null}, reports={xbox:null,ubuntu:null};
+const put=(id,t)=>{$(id).textContent=t;};
+const add=(parent,tag,attrs)=>{let el=document.createElementNS(NS,tag);Object.keys(attrs).forEach(k=>el.setAttribute(k,attrs[k]));parent.appendChild(el);return el;};
+const clear=el=>{while(el.firstChild)el.removeChild(el.firstChild)};
+function stageIndex(sec){return stages.findIndex(s=>sec<s.end);}
+function buildControls(){TONES.forEach((tone,index)=>{
+  let b=document.createElement('button');b.className='tone';b.dataset.tone=tone;b.type='button';let a=document.createElement('span');a.textContent='S'+String(index+1).padStart(2,'0');let v=document.createElement('b');v.textContent=tone;let u=document.createElement('em');u.textContent='Hz';b.appendChild(a);b.appendChild(v);b.appendChild(u);b.onclick=()=>{state.tone=tone;state.seed=null;draw()};$('tones').appendChild(b);
+});Array.from($('offsets').querySelectorAll('button')).forEach(b=>b.onclick=()=>{state.sec=Number(b.dataset.sec);if(b.dataset.variant!==undefined){state.variant=Number(b.dataset.variant);state.seed=null;}draw();});}
+function drawSolid() {
+ const shape=$('shape'), dots=$('vertices'), orbit=$('orbit');clear(shape);clear(dots);clear(orbit);
+ const angle=.60+(state.sec/300)*.45, tilt=.42, scale=60;
+ const points=verts.map(v=>{let x=v[0]*Math.cos(angle)+v[2]*Math.sin(angle),z=-v[0]*Math.sin(angle)+v[2]*Math.cos(angle),y=v[1]*Math.cos(tilt)-z*Math.sin(tilt);z=v[1]*Math.sin(tilt)+z*Math.cos(tilt);return [250+x*scale,150+y*scale,z];});
+ const fin=state.sec>=296, complete=fin?8+Math.min(4,state.sec-296):8;
+ const order=faces.map((f,i)=>({f,i,z:f.reduce((s,n)=>s+points[n][2],0)/5})).sort((a,b)=>a.z-b.z);
+ order.forEach((o,i)=>{let p=o.f.map(n=>points[n].slice(0,2).join(',')).join(' ');let front=i>5,active=o.i<complete;
+  add(shape,'polygon',{points:p,fill:front?(active?'#103844':'#0a1b24'):'none','fill-opacity':front?'.46':'0',stroke:front?(active?'#78f1e8':'#487079'):'#2c5263','stroke-opacity':front?'.9':'.62','stroke-width':front?'1.65':'1','stroke-linejoin':'round'});});
+ points.forEach(p=>add(dots,'circle',{cx:p[0],cy:p[1],r:p[2]>0?2.5:1.4,fill:p[2]>0?'#c3fffa':'#376779'}));
+ TONES.forEach((t,i)=>{let angle=i*Math.PI*2/9-Math.PI/2,x=250+128*Math.cos(angle),y=150+128*Math.sin(angle);let active=t===state.tone;add(orbit,'circle',{cx:x,cy:y,r:active?7:3.8,fill:active?'#60e4fa':'#102934',stroke:active?'#e5ffff':'#447381','stroke-width':active?'1.5':'1'});});
+}
+function drawWave(l,r,ms){const length=ms/1000;function line(f,center){let d='';for(let i=0;i<=600;i+=2){const y=center-18*Math.sin(2*Math.PI*f*length*i/600);d+=(i===0?'M':'L')+i.toFixed(0)+' '+y.toFixed(2)+' ';}return d;} $('wl').setAttribute('d',line(l,25));$('wr').setAttribute('d',line(r,77));}
+function draw(){let si=stageIndex(state.sec),s=stages[si],delta=s.delta===null?(state.variant===0?10.1:11.11):s.delta,l=s.sync?40:state.tone,r=l+delta;
+ put('left',l.toFixed(2));put('right',r.toFixed(2));put('delta',delta.toFixed(2));put('stage-label',s.name);
+ put('seed-label',state.seed?'REPORTED SEED · PREVIEW':'MANUAL PREVIEW · NO SEED');
+ Array.from($('tones').children).forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.tone)===state.tone)));
+ Array.from($('offsets').children).forEach(b=>{let v=b.dataset.variant;let active=si===3?v!==undefined&&Number(v)===state.variant:si===1?Number(b.dataset.sec)===36:si===2?Number(b.dataset.sec)===111:false;b.setAttribute('aria-pressed',String(active));});
+ let format=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+ put('clock',format(state.sec)+' / 05:00');$('head').style.left=String(state.sec/3)+'%';$('time').value=String(state.sec);
+ Array.from($('labels').children).forEach((t,i)=>t.classList.toggle('active',i===si));
+ const ms=s.sync?100:10;drawWave(l,r,ms);put('wave-caption',ms+' ms plot · analytic sine traces, no audio playback or proof of work.');drawSolid();
+}
+const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+const networks=['QDEV','QTST','QOIN-RC','OM-SHARED','OM-REHEARSAL','GENESIS-TEST'];
+function validateReport(v){if(!v||typeof v!=='object'||!['xbox','ubuntu'].includes(v.slot)||!networks.includes(v.network)||!hex(v.network_id)||!hex(v.tip)||!Number.isSafeInteger(v.block_count)||v.block_count<0||!Number.isSafeInteger(v.observed_at_ms)||v.observed_at_ms<0||v.observed_at_ms>Date.now()+5000||typeof v.reported_verified!=='boolean'||!(v.wave_seed===null||v.wave_seed===undefined||hex(v.wave_seed)))throw new Error('Invalid or unknown report fields');return {slot:v.slot,network:v.network,network_id:v.network_id,tip:v.tip,block_count:v.block_count,observed_at_ms:v.observed_at_ms,reported_verified:v.reported_verified,wave_seed:v.wave_seed||null};}
+const stale=r=>Date.now()-r.observed_at_ms>60000;
+const seedReport=()=>[reports.ubuntu,reports.xbox].find(r=>r&&r.wave_seed&&!stale(r))||null;
+function renderReports(){
+ ['xbox','ubuntu'].forEach(slot=>{const r=reports[slot];put(slot+'-state',r?(stale(r)?'STALE REPORT':'REPORTED ONLY'):'NOT CONNECTED');put(slot+'-network',r?r.network:'—');put(slot+'-height',r?String(r.block_count):'—');put(slot+'-tip',r?r.tip.slice(0,12)+'…'+r.tip.slice(-6):'—');$(slot+'-tip').title=r?r.tip:'';put(slot+'-note',r?(r.reported_verified?'Observer claims replay verified. ':'Observer did not claim verification. ')+new Date(r.observed_at_ms).toLocaleString()+(slot==='xbox'?' · Xbox viewer only.':' · UI does not independently authenticate it.'):slot==='xbox'?'Native Xbox validator connection not supplied.':'Read-only observer connection not supplied.');});
+ const a=reports.xbox,b=reports.ubuntu;let label='NO PEER EVIDENCE · TWO INTENDED ROLES, NOT TWO VERIFIED NODES';if(a&&b){if(stale(a)||stale(b))label='STALE REPORTS · NO SYNC ASSERTION';else if(a.network!==b.network||a.network_id!==b.network_id)label='NETWORK MISMATCH · DO NOT PAIR';else if(a.tip!==b.tip||a.block_count!==b.block_count)label='REPORTED TIPS DIFFER · NO SYNC ASSERTION';else label='MATCHING REPORTED TIPS · NO INDEPENDENT SYNC VERIFICATION';}else if(a||b)label='ONE DEVICE REPORT · PEER UNCONFIRMED';
+ put('pair-note',label);put('overall',a||b?'OBSERVATION MODE · NOT VERIFIED':'DESIGN MODE · NOT SYNCED');$('use-seed').disabled=!seedReport();
+}
+function setReports(payload){let next={xbox:null,ubuntu:null};try{if(!payload||payload.version!==1||!Array.isArray(payload.nodes)||payload.nodes.length>2)throw new Error('Unsupported snapshot schema');payload.nodes.forEach(v=>{const n=validateReport(v);if(next[n.slot])throw new Error('Duplicate device slot');next[n.slot]=n});reports=next;renderReports();return true;}catch(e){reports={xbox:null,ubuntu:null};renderReports();throw e;}}
+function useSeed(){const r=seedReport();if(!r)return;const seed=r.wave_seed;let mod=0;for(let i=7;i>=0;i--)mod=(mod*256+parseInt(seed.slice(i*2,i*2+2),16))%9;state.tone=TONES[mod];state.variant=parseInt(seed.slice(48,50),16)&1;state.seed=seed;draw();}
+$('time').oninput=e=>{state.sec=Number(e.target.value);draw();};
+$('import').onclick=()=>$('import-file').click();
+$('import-file').onchange=async e=>{const f=e.target.files[0];try{if(!f||f.size>32768)throw new Error('Choose a report JSON under 32 KiB');const raw=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(new Error('Cannot read report'));reader.onload=()=>resolve(String(reader.result));reader.readAsText(f);});setReports(JSON.parse(raw));put('read-note','Imported snapshot. These are source-reported observations, not authenticated peers.');}catch(err){reports={xbox:null,ubuntu:null};renderReports();put('read-note','Import rejected: '+err.message);}finally{e.target.value='';}};
+$('use-seed').onclick=useSeed;
+function observerResult(jsonText,slot){
+ if(typeof jsonText!=='string'||jsonText.length>3000000)throw new Error('Observer report invalid or too large');
+ const c=JSON.parse(jsonText);
+ if(!c||typeof c!=='object'||!Array.isArray(c.blocks)||typeof c.verified!=='boolean')throw new Error('Unsupported observer result');
+ const last=c.blocks[c.blocks.length-1], seed=last&&last.id===c.tip&&last.height===c.height-1?last.seed:null;
+ return validateReport({slot:slot,network:c.network,network_id:c.network_id,tip:c.tip,block_count:c.height,observed_at_ms:Date.now(),reported_verified:c.verified===true,wave_seed:seed});
+}
+// Explicit UWP host seam: native C# calls InvokeScriptAsync with the already
+// selected observer's read-only JSON as one string argument. No eval.
+window.icelynxerAcceptReport=function(jsonText){
+ try{reports.xbox=observerResult(jsonText,'xbox');renderReports();put('read-note',"Xbox is displaying an observer's claimed state, not independently validating Frostchain.");return 'ok';}
+ catch(e){reports.xbox=null;renderReports();put('read-note','Xbox observer report rejected: '+e.message);return 'rejected';}
+};
+window.icelynxerReportUnavailable=function(){reports.xbox=null;renderReports();put('read-note','Xbox observer unavailable; no node connection or sync asserted.');return 'unavailable';};
+const localObserver=/^https?:$/.test(location.protocol)&&['/icelynxer','/icelynxer.html'].includes(location.pathname);
+$('observe').disabled=!localObserver;
+$('observe').title=localObserver?'Read this explorer origin only':'Available on the IceLynx explorer route, not the standalone file';
+$('observe').onclick=async()=>{if(!localObserver)return;$('observe').disabled=true;try{const r=await fetch('/api/chain',{cache:'no-store',credentials:'omit',redirect:'error'});if(!r.ok)throw new Error('Observer unavailable');const raw=await r.text();reports.ubuntu=observerResult(raw,'ubuntu');renderReports();put('read-note','Read this IceLynx observer. Result is source-reported; independently validating a second node remains separate.');}catch(err){reports.ubuntu=null;renderReports();put('read-note','Observer read failed: '+err.message);}finally{$('observe').disabled=false;}};
+// Explicit read-only native host seam. Reports are not authenticated by the widget.
+// No code in this interface connects to a remote node, signs, submits or mines.
+window.IceLynxer={setReports:setReports,identifyStage:stageIndex};
+buildControls();draw();renderReports();setInterval(renderReports,5000);
+})();
+</script>
+</body>
+</html>
