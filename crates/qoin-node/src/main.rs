@@ -309,7 +309,7 @@ impl Chain {
                 s.chainwork,
                 self.entries.len()
             )),
-            // Coins issued but held by the chain until three payout keys agree.
+            // Coins issued but held by the chain until two of the three payout keys agree.
             ["reserves"] if qoin_consensus::fair_network(s.net) => {
                 Ok(format!("training={} audit={}", display(s.training), display(s.audit)))
             }
@@ -608,10 +608,8 @@ fn main() -> R<()> {
         }
         chain.ingest(b, false)?;
     }
-    if net == mainnet_id() && a[3] != "QOIN-RC-EMPTY" && chain.entries.is_empty() {
-        let bytes = hex::decode(include_str!("../../../scripts/rc-genesis.hex").trim())?;
-        chain.ingest(Block::parse(&bytes)?, true)?;
-    }
+    // QOIN mainnet has no pinned genesis yet, so QOIN-RC opens an empty store
+    // that refuses every block 0 (the retired RC fixture included).
     println!(
         "ready {} {}",
         server.local_addr()?,

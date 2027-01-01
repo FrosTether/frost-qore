@@ -104,7 +104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  let sk=unlock(Path::new(path),password()?.as_bytes())?;
  let t=Payment::approve(&net,parse_hash(f[3])?,&sk,part,serial,to,amount)?;
  save(Path::new(out),&t.bytes())?;
- eprintln!("Sheet {} line {} of {}: approves {} to {}. Mine it within three blocks. Two more payout keys must approve the same line.",hex::encode(&sheet.digest()[..8]),line+1,sheet.lines.len(),display(amount),hex::encode(to));
+ eprintln!("Sheet {} line {} of {}: approves {} to {}. Mine it within three blocks. One more payout key must approve the same line.",hex::encode(&sheet.digest()[..8]),line+1,sheet.lines.len(),display(amount),hex::encode(to));
  println!("{}",hex::encode(address(&sk)?));
  }
  ["lesson",port,pack]=>{

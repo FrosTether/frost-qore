@@ -14,10 +14,18 @@ pub fn hash(parts: &[&[u8]]) -> Hash {
     h.finalize().into()
 }
 
-/// Today's id still spells out the old cap (now 33,000,000), difficulty pace and
-/// signature suite. All three change together, with a new genesis, once the
-/// suite is settled: OM and OM-REHEARSAL ids are derived from this one too.
+/// QOIN mainnet. The id spells out every rule that changed together on
+/// Jan 1 2027: the exact 33,000,000 cap, the 300 s minimum with a 330 s aim
+/// and one-hour half-life, the higher starting difficulty (0x1e400000, about
+/// 262,000 hashes a block) and the ML-DSA-87 suite (0x0104). No genesis is
+/// pinned for it yet, so a node refuses every block 0 until one is reviewed.
 pub fn mainnet_id() -> Hash {
+    hash(&[b"QOIN/mainnet/WAVEnote-v3/1337013370/3300000000000000/596364/758379/1000000/73/min300-aim330-half3600/start1e400000/0104"])
+}
+/// The retired QOIN-RC candidate id (old cap, old pace, ML-DSA-65 suite). Its
+/// disposable genesis no longer opens. The OM anchor and OM-REHEARSAL ids are
+/// still derived from it, so those zero-value chains keep their ids.
+pub fn rc_id() -> Hash {
     hash(&[b"QOIN/mainnet/WAVEnote-v2/1337013370/3300000008241991/596364/758379/1000000/73/300/172800/0101"])
 }
 

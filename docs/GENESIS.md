@@ -31,10 +31,10 @@ Its hash is the network id, and block 0 names the network id as its parent. So t
 
 ### Payout keys
 
-After the invite keys a charter may name exactly five payout keys, sorted, as `payout-key=<address>` lines. Three of them can pay out the coins held for [AI training and audits](FAIR-LAUNCH.md#the-held-15). With none, those coins are held for good. Give the keys to five different people and say publicly who they are: one person with three keys controls 15% of all new coins.
+After the invite keys a charter may name exactly three payout keys, sorted, as `payout-key=<address>` lines. Two of them can pay out the coins held for [AI training and audits](FAIR-LAUNCH.md#the-held-15). With none, those coins are held for good. Say publicly who holds the keys. Anyone holding two of the three controls 15% of all new coins, so give them to three different people if no one should pay out alone.
 
 ```bash
-bin/qoin-genesis charter charter.txt my-test 528 $(date +%s) 0 --payout KEY1 KEY2 KEY3 KEY4 KEY5
+bin/qoin-genesis charter charter.txt my-test 528 $(date +%s) 0 --payout KEY1 KEY2 KEY3
 bin/qoinlocker approve-payout PORT WALLET training ADDRESS ATOMS approval.tx
 bin/frostweaver PORT MINER 1 approval.tx     # one approval per block, within three blocks of signing
 ```

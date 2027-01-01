@@ -84,7 +84,7 @@ def refused(port, block):
 
 
 def candidate(tmp):
-    """Open the pinned QOIN candidate on two clean stores."""
+    """Open QOIN mainnet on two clean stores."""
     answers = []
     for store in "XY":
         p = node(tmp / store, "QOIN-RC")
@@ -169,16 +169,19 @@ def main():
             if after[2] != first[0][2]:
                 blockers.append(f"A new chain is cheap to rewrite until difficulty catches up with its miners: "
                                 f"{facts['rival-hashes']} RandomX hashes on one CPU core undid a payment and "
-                                f"{int(facts['main']) - 2} blocks. Mainnet needs a higher starting difficulty.")
+                                f"{int(facts['main']) - 2} blocks. Mainnet now starts at about 262,000 hashes a block (this test chain starts at 8).")
         finally:
             for p in procs:
                 if p.poll() is None:
                     stop(p)
-        # Launch blocker 2: the pinned candidate genesis.
+        # Launch blocker 2: QOIN mainnet has no genesis pinned yet. Both stores
+        # must open empty, at height 0, on the same network id.
         answers = candidate(tmp)
-        out["QOIN candidate genesis"] = answers
+        out["QOIN mainnet store"] = answers
         if not all(x.startswith("opened") for x in answers) or answers[0] != answers[1]:
-            blockers.append("The pinned QOIN candidate genesis does not open: " + answers[0])
+            blockers.append("QOIN mainnet does not open an empty store: " + answers[0])
+        else:
+            blockers.append("No QOIN mainnet genesis is pinned yet. Make one only after review.")
 
     for line in blockers:
         print("BLOCKER", line)

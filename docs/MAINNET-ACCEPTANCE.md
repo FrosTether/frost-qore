@@ -1,6 +1,6 @@
 # Mainnet acceptance checks
 
-Status on 2026-12-28: **mainnet is blocked.** The node refuses every kind of bad block tried here, but the pinned genesis doesn't open and a new chain starts out cheap to rewrite.
+Status on 2027-01-01: **mainnet is blocked.** The node refuses every kind of bad block tried here. No mainnet genesis is pinned yet, and the open items are listed below.
 
 ```bash
 cargo build --release --locked --workspace
@@ -16,9 +16,13 @@ Two nodes with separate empty stores agree on the network id, genesis, ledger an
 
 ## What blocks mainnet
 
-1. **The pinned genesis is refused.** `scripts/rc-genesis.hex` names suite `0x0101` (ML-DSA-65). Consensus has accepted only `0x0104` (ML-DSA-87) since commit `1e643c1`, so `qoin-node DATA PORT QOIN-RC` exits with "header or Merkle mismatch". The mainnet network id also still ends in `/0101`. `scripts/test-mainnet-rc.py` fails for the same reason.
-2. **A new chain is cheap to rewrite.** Every chain starts at about 8 hashes a block. Difficulty now rises from there (see below), but on a chain a few hours old, a few hundred hashes on one CPU core still replaced 62 blocks and undid a confirmed payment. Mainnet needs a higher starting difficulty.
-3. **Mainnet doesn't have the new difficulty rule yet.** Its network id spells out the old one (`300/172800`), and the old supply cap. The rule, the cap and the signature suite should change there together, with a new id and genesis. That also gives OM and OM-REHEARSAL new ids, because theirs are derived from it.
+Status on 2027-01-01, after the `claude/mainnet-blockers` changes:
+
+1. **No genesis yet.** The old pinned genesis (`scripts/rc-genesis.hex`, suite `0x0101`) is retired and no longer loaded. Mainnet has a new network id and refuses every block 0 until a reviewed genesis is pinned in `MAINNET_GENESIS`. The RC fixture stays only as test data, and the OM and OM-REHEARSAL ids still derive from the retired id (`rc_id()`), so they don't change.
+2. **Starting difficulty.** Mainnet's first blocks need about 262,000 hashes each (`0x1e400000`), not 8. The charter test chain in these checks still starts at 8, so the rewrite check above still shows it.
+3. **Difficulty rule and id: fixed.** Mainnet now steers like the charter chains (300 s minimum, 330 s aim, one-hour half-life), and its id spells out the exact 33,000,000 cap, that pace, the new start and the ML-DSA-87 suite `0x0104`.
+4. **Difficulty ceiling (still open).** Targets can't go below 2^224 (`FLOOR`) and chain work is a `u64`, so a block needs at most about 4.3 billion hashes, roughly 13 million hashes a second across the whole network. Raise both before real miners join.
+5. **No split on mainnet (still open).** Mainnet has no charter, so it pays each whole block to one miner: no 65/20/10/5 split, no held AI-training coins and no payout keys. Mainnet needs a charter, or the same rules built in, before the AI reward can exist there.
 
 ## Difficulty
 

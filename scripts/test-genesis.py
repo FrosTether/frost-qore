@@ -64,7 +64,7 @@ def main():
         try:
             miner = run("qoinlocker", "new", tmp / "miner.qme")
             keys = [run("qoinlocker", "new", tmp / f"invite{i}.qme") for i in range(3)]
-            payers = [run("qoinlocker", "new", tmp / f"payout{i}.qme") for i in range(5)]
+            payers = [run("qoinlocker", "new", tmp / f"payout{i}.qme") for i in range(3)]
             trainer = run("qoinlocker", "new", tmp / "trainer.qme")
             charter = tmp / "charter.txt"
             net = run("qoin-genesis", "charter", charter, "throwaway-test", hz, int(time.time()), 2, *keys, "--payout", *payers).split()[0][8:]
@@ -133,16 +133,15 @@ def main():
             run("qoin-genesis", "sign", fork, tmp / "i1", tmp / "invite2.qme", tmp / "i2")
             print(run("qoin-genesis", "check", charter, fork, tmp / "i2", 2))
 
-            # Two approvals pay nothing. The third pays, and both nodes agree.
+            # One approval pays nothing. The second pays, and both nodes agree.
             assert rpc(port, "payouts").count("approval training") == 1
-            print(run("frostweaver", port, miner, 1, approve("payout2", 1), **env).splitlines()[-1], flush=True)
             assert rpc(port, f"balance {trainer}") == "available=0.00000000 immature=0.00000000"
-            print(run("frostweaver", port, miner, 1, approve("payout4", 2), **env).splitlines()[-1], flush=True)
+            print(run("frostweaver", port, miner, 1, approve("payout2", 1), **env).splitlines()[-1], flush=True)
             assert rpc(port, f"balance {trainer}") == "available=0.00000000 immature=1.00000000"
             wait("peer sync 3", 90, lambda: rpc(port_b, "status") == rpc(port, "status"))
             print(rpc(port_b, "payouts"), flush=True)
             assert rpc(port_b, "payouts") == rpc(port, "payouts")
-            assert rpc(port, "reserves") == "training=4.34805348 audit=2.67402672"
+            assert rpc(port, "reserves") == "training=3.01104011 audit=2.00552004"
             if keep:
                 shutil.copy(charter, keep / "charter-test.txt")
                 (keep / "genesis-test-block.hex").write_text(block0 + "\n")
