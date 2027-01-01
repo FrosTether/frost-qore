@@ -1,6 +1,7 @@
 //! QDEV and private QTST. One optional spend per block. All amounts are atoms.
 pub mod invite;
 pub mod payout;
+pub mod recovery;
 pub mod rewards;
 pub mod sheet;
 mod shared;
@@ -311,6 +312,8 @@ impl Payment {
                 b"QOIN_LESSON_V1"
             } else if payout::is_input(&self.input) {
                 b"QOIN_PAYOUT_V1"
+            } else if self.input == recovery::guard_input() {
+                b"QOIN_GUARD_V1"
             } else if self.sine {
                 b"QOIN_SINE_V1"
             } else if self.anchor.is_some() && self.input == EMPTY {
@@ -390,6 +393,8 @@ pub struct Block {
     /// OM-REHEARSAL: solfeggio index the block winner's wallet was made under.
     pub tone: u8,
     pub tx: Option<Payment>,
+    /// A recovery record, in place of a payment. A block carries at most one of the two.
+    pub recovery: Option<recovery::Recovery>,
 }
 impl Block {
     pub fn bytes(&self) -> Vec<u8> {
@@ -406,6 +411,7 @@ impl Block {
             if fair_magic(self.h.magic) { std::slice::from_ref(&self.tone) } else { &[] },
             &self.verifier_bytes(),
             &self.tx.as_ref().map_or(vec![], Payment::bytes),
+            &self.recovery.as_ref().map_or(vec![], recovery::Recovery::bytes),
         ]
         .concat()
     }
@@ -438,10 +444,12 @@ impl Block {
         let shares = if shared_magic(h.magic) { shared::parse(&mut b, h.magic)? } else { vec![] };
         let tone = if fair_magic(h.magic) { take::<1>(&mut b)?[0] } else { shared::NO_TONE };
         let verifiers = if fair_magic(h.magic) { shared::parse_verifiers(&mut b)? } else { vec![] };
-        let tx = if b.is_empty() {
-            None
+        let (tx, recovery) = if b.is_empty() {
+            (None, None)
+        } else if recovery::is_recovery(b) {
+            (None, Some(recovery::Recovery::parse(b)?))
         } else {
-            Some(Payment::parse(b)?)
+            (Some(Payment::parse(b)?), None)
         };
         Ok(Self {
             h,
@@ -452,6 +460,7 @@ impl Block {
             miner,
             payout,
             tx,
+            recovery,
         })
     }
     pub fn coinbase(&self, net: &Hash) -> Hash {
@@ -544,9 +553,10 @@ impl Block {
             cb = hash(&[b"QOIN/VERIFIED/1", &cb, &self.verifier_bytes()]);
             cb = hash(&[b"QOIN/TONE/1", &cb, &[self.tone]]);
         }
-        match &self.tx {
-            Some(t) => hash(&[b"QDEV_MERKLE", &cb, &t.id(net)]),
-            None => cb,
+        match (&self.tx, &self.recovery) {
+            (Some(t), _) => hash(&[b"QDEV_MERKLE", &cb, &t.id(net)]),
+            (None, Some(r)) => hash(&[b"QOIN_RECOVERY_MERKLE", &cb, &r.id(net)]),
+            (None, None) => cb,
         }
     }
 }
@@ -578,6 +588,10 @@ pub struct State {
     /// The same, for training validators and security audits.
     pub audit: u64,
     pub payouts: payout::Payouts,
+    /// Recovery keys that spending or payout keys named (recovery.rs).
+    pub guards: BTreeMap<Hash, Hash>,
+    /// Locks a recovery key replaced, and the lock that replaced each one.
+    pub replaced: BTreeMap<Hash, Hash>,
     /// Wave seed of the parent block; verifiers prove they rebuilt its sine.
     parent_wave: Hash,
     /// OM-REHEARSAL: the search that ended with the parent block. This block
@@ -593,8 +607,8 @@ pub struct ProofJob {
     /// Wave seed of `parent`; EMPTY when it has none.
     pub wave: Hash,
 }
-/// Largest block: 32 shares, 32 verifier proofs and one payment.
-pub const MAX_BLOCK_BYTES: usize = 10_240;
+/// Largest block: 32 shares, 32 verifier proofs and one payment or recovery record.
+pub const MAX_BLOCK_BYTES: usize = 20_480;
 impl State {
     pub fn new(net: Hash) -> Self {
         Self {
@@ -617,6 +631,8 @@ impl State {
             training: 0,
             audit: 0,
             payouts: Default::default(),
+            guards: BTreeMap::new(),
+            replaced: BTreeMap::new(),
             parent_wave: EMPTY,
             closed: None,
         }
@@ -701,6 +717,10 @@ impl State {
             self.check_approval(t, part, serial)?;
             return Ok(None);
         }
+        if let Some(named) = t.guard_record()? {
+            self.check_guard(t, named)?;
+            return Ok(None);
+        }
         if let Some(pack) = t.lesson_record()? {
             if !lessons_enabled(self.net) {
                 return Err("lesson records are off on this network");
@@ -736,8 +756,21 @@ impl State {
         Ok(())
     }
     pub fn template(&self, miner: Hash, tx: Option<Payment>, timestamp: u64) -> R<Block> {
+        self.template_with(miner, tx, None, timestamp)
+    }
+    /// A template that carries a recovery record instead of a payment.
+    pub fn template_recovery(&self, miner: Hash, r: recovery::Recovery, timestamp: u64) -> R<Block> {
+        self.template_with(miner, None, Some(r), timestamp)
+    }
+    fn template_with(&self, miner: Hash, tx: Option<Payment>, recovery: Option<recovery::Recovery>, timestamp: u64) -> R<Block> {
         if let Some(t) = &tx {
             self.available(t)?;
+        }
+        if let Some(r) = &recovery {
+            self.check_recovery(r)?;
+        }
+        if monetary_network(self.net) && self.next == 0 && recovery.is_some() {
+            return Err("genesis transaction");
         }
         self.check_spacing(timestamp)?;
         if monetary_network(self.net) && self.next == 0 && tx.is_some() {
@@ -754,6 +787,7 @@ impl State {
             salt: EMPTY,
             miner,
             tx,
+            recovery,
             payout,
             h: TapeAHeader {
                 magic: self.magic(),
@@ -798,6 +832,9 @@ impl State {
     }
     fn transition(&self, b: &Block) -> R<Self> {
         let h = &b.h;
+        if b.tx.is_some() && b.recovery.is_some() {
+            return Err("a block carries one payment or one recovery record");
+        }
         if h.timestamp > MAX_TIMESTAMP {
             return Err("timestamp out of range");
         }
@@ -833,8 +870,16 @@ impl State {
             }
         }
         let mut next = self.clone();
+        if let Some(r) = &b.recovery {
+            self.check_recovery(r)?;
+            next.apply_recovery(r);
+        }
         if let Some(t) = &b.tx {
-            if let Some((part, serial)) = t.approval()? {
+            if let Some(named) = t.guard_record()? {
+                self.window_ok(t)?;
+                let signer = self.check_guard(t, named)?;
+                next.guards.insert(signer, named);
+            } else if let Some((part, serial)) = t.approval()? {
                 self.window_ok(t)?;
                 let signer = self.check_approval(t, part, serial)?;
                 next.record_approval(t, part, signer)?;
@@ -853,7 +898,9 @@ impl State {
                 if self.next < coin.unlock {
                     return Err("immature");
                 }
-                if lock(ML, &t.key)? != coin.owner {
+                // After a recovery, the new key holds the old key's coins.
+                let holder = self.holder(coin.owner);
+                if lock(ML, &t.key)? != holder {
                     return Err("owner mismatch");
                 }
                 let change = t
@@ -865,7 +912,7 @@ impl State {
                 let id = t.id(&self.net);
                 next.credit(id, t.recipient, t.amount, 0)?;
                 if change > 0 {
-                    next.credit(hash(&[b"QDEV_CHANGE", &id]), coin.owner, change, 0)?
+                    next.credit(hash(&[b"QDEV_CHANGE", &id]), holder, change, 0)?
                 }
             }
         }
@@ -1841,6 +1888,44 @@ mod genesis_tests {
         assert_eq!(late.payouts.standing(late.next).count(), 2);
         assert_eq!(late.payouts.standing(late.next + 1).count(), 1);
         a_reward_sheet_pays_line_by_line(&c, payers, outsider);
+        a_recovered_payout_key_passes_its_role(&c, payers);
+    }
+    /// A payout key that named a recovery key can be replaced. The old key's
+    /// approvals stop counting and the new key takes its place in the 2 of 3.
+    fn a_recovered_payout_key_passes_its_role(c: &State, payers: &[Secret]) {
+        use payout::Part;
+        use recovery::{Recovery, SLH192};
+        let net = c.net;
+        let t = Part::Training;
+        let (to, amount) = ([0x0c; 32], 1_000);
+        let step = |s: &State, tx: Option<Payment>, r: Option<Recovery>| -> R<State> {
+            let mut b = match r {
+                Some(r) => s.template_recovery([1; 32], r, s.timestamp + 300)?,
+                None => s.template([1; 32], tx, s.timestamp + 300)?,
+            };
+            b.set_tone(4)?;
+            s.transition(&b)
+        };
+        let yes = |s: &State, sk: &Secret| Payment::approve(&net, s.parent, sk, t, s.payouts.serial(t), to, amount).unwrap();
+        let id = |sk: &Secret| lock(ML, &public(ML, sk).unwrap()).unwrap();
+        let rk = qoin_crypto::create(SLH192).unwrap();
+        let named = lock(SLH192, &public(SLH192, &rk).unwrap()).unwrap();
+        let fresh = qoin_crypto::create(ML).unwrap();
+        let (old, new) = (id(&payers[1]), id(&fresh));
+        // Key 1 approves, then names its recovery key and is replaced.
+        let s = step(c, Some(yes(c, &payers[1])), None).unwrap();
+        assert_eq!(s.payouts.standing(s.next).count(), 1);
+        let s = step(&s, Some(Payment::guard(&net, s.parent, &payers[1], named).unwrap()), None).unwrap();
+        let into_other = Recovery::sign(&net, s.parent, &rk, old, id(&payers[0])).unwrap();
+        assert_eq!(step(&s, None, Some(into_other)).err(), Some("the new key already holds a payout role"));
+        let s = step(&s, None, Some(Recovery::sign(&net, s.parent, &rk, old, new).unwrap())).unwrap();
+        assert_eq!(s.payouts.standing(s.next).count(), 0, "the old key's approval stopped counting");
+        assert_eq!(step(&s, Some(yes(&s, &payers[1])), None).err(), Some("this key was replaced by its recovery key"));
+        // The new key and key 0 make two of three, and the payout goes through.
+        let s = step(&s, Some(yes(&s, &fresh)), None).unwrap();
+        assert!(s.payouts.paid.len() == c.payouts.paid.len());
+        let s = step(&s, Some(yes(&s, &payers[0])), None).unwrap();
+        assert_eq!(s.payouts.paid.last().map(|p| (p.recipient, p.amount)), Some((to, amount)));
     }
     /// Two Frozen AI runners on one sheet: each line needs two of the three,
     /// and a line nobody approved pays nobody.

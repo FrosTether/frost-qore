@@ -522,6 +522,7 @@ mod tests {
     }
     #[test]
     fn a_full_block_fits_the_size_limit() {
-        assert!(104 + 32 + 8 + 32 + 1 + MAX_SHARES * 41 + 1 + 1 + MAX_VERIFIERS * 40 + 7334 <= MAX_BLOCK_BYTES);
+        let record = crate::recovery::BYTES.max(7334);
+        assert!(104 + 32 + 8 + 32 + 1 + MAX_SHARES * 41 + 1 + 1 + MAX_VERIFIERS * 40 + record <= MAX_BLOCK_BYTES);
     }
 }

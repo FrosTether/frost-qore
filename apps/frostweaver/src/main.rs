@@ -174,7 +174,12 @@ fn main() -> R<()> {
         let tone = std::env::var("QOIN_TONE").map_or(String::new(), |hz| format!(" {hz}"));
         let raw = rpc(port, &format!("template {} {tx}{tone}", args[2]))?;
         let mut b = Block::parse(&hex::decode(raw)?)?;
-        if b.miner != miner || b.tx.as_ref().map_or("-".into(), |t| hex::encode(t.bytes())) != tx {
+        let carried = match (&b.tx, &b.recovery) {
+            (Some(t), _) => hex::encode(t.bytes()),
+            (None, Some(r)) => hex::encode(r.bytes()),
+            (None, None) => "-".into(),
+        };
+        if b.miner != miner || carried != tx {
             return Err("template mismatch".into());
         }
         if qoin_consensus::phased(net) {

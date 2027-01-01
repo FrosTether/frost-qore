@@ -14,8 +14,14 @@ const TAG: &[u8; 8] = b"QDEVSK02";
 pub const LEGACY_TAG: &[u8; 8] = b"QDEVSK01";
 /// QDEVSK02: tag 8 + salt 16 + nonce 24 + ML-DSA-87 secret 4896 + tag 16.
 pub const WALLET: usize = 8 + 40 + 4896 + 16;
+/// QDEVRK01: an offline recovery key, SLH-DSA-SHAKE-192s (secret 96 bytes).
+pub const RECOVERY_TAG: &[u8; 8] = b"QDEVRK01";
+pub const RECOVERY_WALLET: usize = 8 + 40 + 96 + 16;
 fn wallet_len(tag: &[u8; 8]) -> usize {
-    if tag == LEGACY_TAG { 4096 } else { WALLET }
+    if tag == LEGACY_TAG { 4096 } else if tag == RECOVERY_TAG { RECOVERY_WALLET } else { WALLET }
+}
+fn suite(tag: &[u8; 8]) -> u16 {
+    if tag == RECOVERY_TAG { qoin_crypto::SLH192 } else { ML }
 }
 pub fn password() -> R<Zeroizing<String>> {
     let p = Zeroizing::new(
@@ -64,7 +70,8 @@ pub fn new(file: &Path, p: &[u8]) -> R<Hash> {
     create_encrypted(file, p, TAG)
 }
 fn create_encrypted(file: &Path, p: &[u8], tag: &[u8; 8]) -> R<Hash> {
-    let sk = create(ML)?;
+    let suite = suite(tag);
+    let sk = create(suite)?;
     let mut random = [0; 40];
     OsRng
         .try_fill_bytes(&mut random)
@@ -72,9 +79,10 @@ fn create_encrypted(file: &Path, p: &[u8], tag: &[u8; 8]) -> R<Hash> {
     let encrypted = cipher(p, &random[..16])?
         .encrypt((&random[16..]).into(), Payload { msg: &sk, aad: tag })
         .map_err(|_| "encrypt")?;
-    let owner = address(&sk)?;
+    let owner = lock(suite, &public(suite, &sk)?)?;
     let bytes = [tag.as_slice(), &random, &encrypted].concat();
-    if address(&decrypt_bytes(&bytes, p, tag)?)? != owner {
+    let back = decrypt_bytes(&bytes, p, tag)?;
+    if lock(suite, &public(suite, &back)?)? != owner {
         return Err("generated wallet failed recovery verification");
     }
     save(file, &bytes)?;
@@ -112,6 +120,26 @@ fn decrypt_bytes(b: &[u8], p: &[u8], tag: &[u8; 8]) -> R<Secret> {
         )
         .map_err(|_| "wrong password or corrupt backup")?;
     Ok(Zeroizing::new(plain))
+}
+/// Make an offline recovery key (SLH-DSA-SHAKE-192s). Returns its lock, the
+/// value a spending or payout key names in its guard record.
+pub fn new_recovery(file: &Path, p: &[u8]) -> R<Hash> {
+    create_encrypted(file, p, RECOVERY_TAG)
+}
+pub fn unlock_recovery(file: &Path, p: &[u8]) -> R<Secret> {
+    decrypt(file, p, RECOVERY_TAG)
+}
+pub fn recovery_address(sk: &Secret) -> R<Hash> {
+    lock(qoin_crypto::SLH192, &public(qoin_crypto::SLH192, sk)?)
+}
+/// Copy a recovery key file after checking that it opens with the password.
+pub fn backup_recovery(src: &Path, dst: &Path, p: &[u8]) -> R<Hash> {
+    let id = recovery_address(&unlock_recovery(src, p)?)?;
+    save(dst, &std::fs::read(src).map_err(|_| "backup")?)?;
+    if recovery_address(&unlock_recovery(dst, p)?)? != id {
+        return Err("backup changed");
+    }
+    Ok(id)
 }
 pub fn restore(src: &Path, dst: &Path, p: &[u8]) -> R<Hash> {
     let sk = unlock(src, p)?;

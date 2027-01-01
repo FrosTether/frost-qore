@@ -42,7 +42,7 @@ A block can be only 30 s early, so difficulty at most doubles every 120 blocks (
 | ASERT | Matches its test vectors. Rises and falls on charter chains; on the older networks it can only fall |
 | Private by default | Not built. Every payment is public. See [PRIVACY.md](PRIVACY.md) |
 | ML-DSA-65 spend signatures | ML-DSA-87 |
-| SLH-DSA recovery signatures | Signing code exists, but no wallet or consensus rule uses it |
+| SLH-DSA recovery signatures | SLH-DSA-SHAKE-192s recovery keys can replace a spending or payout key ([RECOVERY.md](RECOVERY.md)) |
 | X25519 + ML-KEM-768 | fOTR links use X25519 + ML-KEM-1024. FrozenOpus uses ML-KEM-768 |
 | Separate wallet, miner, explorer, archive | Wallet, miner and explorer are separate programs. No archive program here |
 
