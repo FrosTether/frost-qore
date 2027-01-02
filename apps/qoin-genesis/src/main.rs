@@ -2,13 +2,17 @@
 //! Everything written here is public. Keys stay in password-protected wallets.
 use qoin_consensus::invite::{fork_id, Invite};
 use qoin_consensus::{parse_hash, SOLFEGGIO};
+use qoin_primitives::imprint::{Opening, LOVE_ALWAYS};
 use qoin_primitives::genesis::{Charter, FIRST_LINE, PAYOUT_KEYS, PAYOUT_THRESHOLD};
 use qoin_wallet::{password, save, unlock};
-use std::{env, fs, path::Path};
+use std::{env, fs, io::Read, path::Path};
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "qoin-genesis
-  charter OUT NAME HZ NOT_BEFORE THRESHOLD [INVITE_ADDRESS...] [--payout THREE_ADDRESSES]
+  imprint tone HZ OPENING_OUT
+  imprint bioscan OPENING_OUT < PACKED_MORPH_HEX
+  check-imprint LEAF OPENING
+  charter OUT NAME HZ NOT_BEFORE IMPRINT THRESHOLD [INVITE_ADDRESS...] [--payout THREE_ADDRESSES]
   show CHARTER
   fork CHARTER HEIGHT LAST_OPEN_BLOCK
   invite FORK MEMBER HZ EXPIRES_HEIGHT OUT
@@ -19,6 +23,7 @@ fn show(raw: &[u8]) -> R<()> {
     let c = Charter::parse(raw)?;
     println!("network={}", hex::encode(c.network));
     println!("name={} tone={}Hz not-before={} invite={}-of-{}", c.name, c.tone_hz(), c.not_before, c.invite_threshold, c.invite_keys.len());
+    println!("imprint={} dedication={LOVE_ALWAYS}", hex::encode(c.imprint));
     if c.payout_keys.is_empty() {
         println!("payout=none: held training and audit coins can never be paid out");
     } else {
@@ -30,13 +35,42 @@ fn main() -> R<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["charter", out, name, hz, not_before, threshold, keys @ ..] => {
+        ["imprint", how @ ..] => {
+            let mut blind = [0; 32];
+            fs::File::open("/dev/urandom")?.read_exact(&mut blind)?;
+            let (opening, out) = match how {
+                ["tone", hz, out] => (Opening::tone(hz.parse()?, blind)?, out),
+                // Read from stdin, so the scan never lands in shell history or the process list.
+                ["bioscan", out] => {
+                    let mut scan = String::new();
+                    std::io::stdin().take(200).read_to_string(&mut scan)?;
+                    (Opening::bioscan(&hex::decode(scan.trim())?, blind)?, out)
+                }
+                _ => return Err("imprint one thing: `tone HZ OUT` or `bioscan OUT`".into()),
+            };
+            save(Path::new(out), &opening.bytes())?;
+            println!("imprint={}", hex::encode(opening.leaf()));
+            Ok(())
+        }
+        ["check-imprint", leaf, opening] => {
+            let o = Opening::parse(&fs::read(opening)?)?;
+            if o.leaf() != parse_hash(leaf)? {
+                return Err("this opening does not belong to that imprint".into());
+            }
+            match SOLFEGGIO.iter().find(|hz| o.is_tone(u64::from(**hz))) {
+                Some(hz) => println!("tone {hz}Hz"),
+                None if o.is_bioscan() => println!("bioscan"),
+                None => return Err("quaron imprint: none of the nine tones".into()),
+            }
+            Ok(())
+        }
+        ["charter", out, name, hz, not_before, imprint, threshold, keys @ ..] => {
             let at = keys.iter().position(|k| *k == "--payout");
             let (invite, payout) = at.map_or((keys, &[][..]), |i| (&keys[..i], &keys[i + 1..]));
             if at.is_some() && payout.len() != PAYOUT_KEYS {
                 return Err("--payout takes three addresses".into());
             }
-            let mut text = format!("{FIRST_LINE}\nname={name}\ntone={hz}\nnot-before={not_before}\ninvite-threshold={threshold}\n");
+            let mut text = format!("{FIRST_LINE}\nname={name}\ntone={hz}\nnot-before={not_before}\ndedication={LOVE_ALWAYS}\nimprint={imprint}\ninvite-threshold={threshold}\n");
             for (label, keys) in [("invite-key", invite), ("payout-key", payout)] {
                 let mut keys: Vec<_> = keys.iter().map(|k| parse_hash(k)).collect::<Result<_, _>>()?;
                 keys.sort_unstable();

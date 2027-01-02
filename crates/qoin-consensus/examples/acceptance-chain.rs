@@ -36,9 +36,6 @@ impl Miner {
     fn block(&mut self, s: &State, miner: Hash, tx: Option<Payment>, time: u64) -> R<Block> {
         let mut b = s.template(miner, tx, time)?;
         b.set_tone(4)?;
-        if s.next == 0 {
-            b.tune_genesis()?;
-        }
         self.seal(&s.net, &mut b, true)?;
         Ok(b)
     }

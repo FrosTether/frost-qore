@@ -1,12 +1,16 @@
 """Recompute QTST target and chainwork from stored headers using Python integers.
-This does not verify signatures or RandomX. Run on a stopped node directory.
+This does not verify signatures or RandomX. Run on exported block files.
 """
 import hashlib
 import sys
 from pathlib import Path
 
 network = hashlib.sha3_256(b"QOIN/QTST/v6/frostsync40/1337013370/1797465600/201fffff/300/172800/spend-window-3/sine-window-288").digest()
-folder = Path(sys.argv[1]) / "QTST" / network.hex()
+# Blocks live in chain.redb. Write them out first, with the node stopped:
+#   qoin-node --export DATA_ROOT/QTST/NETWORK OUT && check-qtst.py OUT
+folder = Path(sys.argv[1])
+if not any(folder.glob("*.blk")):
+    folder = folder / "QTST" / network.hex()
 states = {network: (0, 0, 1797465600, 0)}
 targets = set()
 best = None

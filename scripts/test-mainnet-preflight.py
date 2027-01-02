@@ -28,9 +28,20 @@ class Preflight(unittest.TestCase):
         result = preflight.audit(self.root)
         self.assertEqual(result['max_issued_atoms'], 3_300_000_000_000_000)
         self.assertEqual(result['activation'], 'BLOCKED')
-        self.assertTrue(any('512' in x for x in result['blockers']))
+        self.assertFalse(any('entry limit' in x for x in result['blockers']))
         self.assertTrue(any('No QOIN mainnet genesis' in x for x in result['blockers']))
         self.assertNotEqual(result['candidate_network_id'], '909ad77603c2b2c42be20b092522b460be27abfc87fd05c691b16d9e023481ff')
+
+    def test_storage_and_peer_blockers_come_back(self):
+        file = self.root / FILES[2]
+        good = file.read_text()
+        clean = preflight.audit(self.root)['blockers']
+        self.assertFalse(any('ledger' in x or 'peers' in x for x in clean))
+        for cut, word in [('mod store;', 'ledger'), ('mod peers;', 'remote peers'), ('this network only follows fotr://', 'plain peers')]:
+            file.write_text(good.replace(cut, ''))
+            self.assertTrue(any(word in x for x in preflight.audit(self.root)['blockers']), cut)
+        file.write_text(good + '\nconst LIMIT: usize = 512;\n')
+        self.assertTrue(any('512' in x for x in preflight.audit(self.root)['blockers']))
 
     def test_old_mainnet_id_rejected(self):
         file = self.root / FILES[1]

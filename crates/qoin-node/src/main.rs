@@ -16,12 +16,36 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod index;
+mod peers;
+mod store;
+use index::Index;
+use store::{Record, Store};
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-const LIMIT: usize = 512;
 struct Entry {
-    block: Block,
-    state: State,
+    height: u64,
+    prev: Hash,
+    /// When this node admitted the block; paces QTST rewards.
+    admitted: u64,
+    /// Only kept here by a chain without a store. Otherwise read it from disk.
+    block: Option<Block>,
+    /// Dropped for old blocks; see `Index::keep`.
+    state: Option<State>,
     tape: Hash,
+}
+/// A block on the best chain, as requests see it.
+struct View {
+    block: Block,
+    tape: Hash,
+}
+/// Where a block came from decides which local admission checks it meets.
+enum From {
+    /// This node's own mining round, paced by its clock.
+    Mined,
+    /// Someone else's block. Its header time must not be ahead of this clock.
+    Relayed,
+    /// This node's store: the recorded time, and the tape if verified before.
+    Stored(u64, Option<Hash>),
 }
 struct Round {
     started: Instant,
@@ -36,85 +60,57 @@ struct Chain {
     /// (parent id, digest of the parent's sine), so a verify request costs one RandomX hash.
     sine: Option<(Hash, Hash)>,
     round: Option<Round>,
-    dir: PathBuf,
-    receipts: PathBuf,
+    store: Option<Store>,
     initial: State,
     tip: Hash,
     entries: BTreeMap<Hash, Entry>,
+    index: Index,
     worker: Worker,
 }
 fn now() -> R<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 impl Chain {
-    // Shared by the two loopback nodes. The timestamp is local admission policy,
-    // independent of the mandatory 300-second header rule. Only validated
-    // blocks may create a receipt. A relay can reuse the exact same receipt.
-    fn receipt(&self, id: &Hash) -> PathBuf {
-        self.receipts.join(hex::encode(id))
+    /// Empty chain on `net`. Without a store nothing is written to disk.
+    fn new(net: Hash, store: Option<Store>) -> Self {
+        Chain {
+            pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None,
+            store, initial: State::new(net), tip: net, entries: BTreeMap::new(), index: Index::default(), worker: Worker::default(),
+        }
     }
+    /// Earliest time this node may pay itself for a child of `parent` on QTST.
+    /// Local policy only, on top of the 300-second header rule every node checks.
     fn due(&self, parent: &Hash) -> R<u64> {
         if self.initial.net != qtst() || *parent == self.initial.net {
             return Ok(0);
         }
-        let time = fs::read_to_string(self.receipt(parent))?.parse::<u64>()?;
-        Ok(time.checked_add(300).ok_or("time overflow")?)
+        let admitted = self.entries.get(parent).ok_or("unknown parent")?.admitted;
+        Ok(admitted.checked_add(300).ok_or("time overflow")?)
     }
-    fn write_receipt(&self, path: &std::path::Path, time: u64) -> R<()> {
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = File::create_new(&tmp)?;
-        write!(file, "{time}")?;
-        file.sync_all()?;
-        let result = fs::hard_link(&tmp, path);
-        fs::remove_file(tmp)?;
-        if let Err(e) = result {
-            if e.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(e.into());
+    fn block(&self, id: &Hash) -> R<Block> {
+        let e = self.entries.get(id).ok_or("unknown block")?;
+        match (&e.block, &self.store) {
+            (Some(b), _) => Ok(b.clone()),
+            (None, Some(s)) => Ok(s.get(e.height, id)?.block),
+            (None, None) => Err("block not kept".into()),
+        }
+    }
+    /// Read every stored block, parents first, then any block files an older
+    /// node left in `dir`. Nothing is trusted that fails a check.
+    fn load(&mut self, dir: &std::path::Path) -> R<()> {
+        let Some(store) = &self.store else { return Ok(()) };
+        let trusted = store.trusted;
+        for (height, id) in store.keys()? {
+            let r = self.store.as_ref().expect("checked").get(height, &id)?;
+            self.ingest_from(r.block, From::Stored(r.admitted, trusted.then_some(r.tape)), 0)?;
+        }
+        self.store.as_mut().expect("checked").trust()?;
+        for b in store::old_files(dir)? {
+            if !self.entries.contains_key(&b.h.block_id()) {
+                // The header time stands in for the clock: these were admitted long ago.
+                let time = b.h.timestamp;
+                self.ingest_from(b, From::Relayed, time)?;
             }
-        }
-        File::open(&self.receipts)?.sync_all()?;
-        Ok(())
-    }
-    /// Reloading blocks this node already stored, or block files copied from
-    /// another machine. Admission timing was enforced when the block was first
-    /// accepted; consensus still enforces proof, Part A and 300 s header
-    /// spacing. A missing receipt is rebuilt from the header timestamp, and the
-    /// wall clock is not consulted, so restart and recovery need neither the
-    /// old receipts folder nor a correct clock.
-    fn reload_time(&self, id: &Hash, parent: &Hash, header_time: u64) -> R<()> {
-        let path = self.receipt(id);
-        if !path.try_exists()? {
-            self.write_receipt(&path, header_time)?;
-        }
-        let seen = fs::read_to_string(path)?.parse::<u64>()?;
-        if seen < self.due(parent)? {
-            return Err("invalid reward clock receipt".into());
-        }
-        Ok(())
-    }
-    fn record_time(&self, id: &Hash, parent: &Hash, clock: u64, persist: bool) -> R<()> {
-        let path = self.receipt(id);
-        let due = self.due(parent)?;
-        if clock < due {
-            return Err("QTST reward clock locked".into());
-        }
-        if persist && !path.try_exists()? {
-            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-            let mut file = File::create_new(&tmp)?;
-            write!(file, "{clock}")?;
-            file.sync_all()?;
-            let result = fs::hard_link(&tmp, &path);
-            fs::remove_file(tmp)?;
-            if let Err(e) = result {
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(e.into());
-                }
-            }
-            File::open(&self.receipts)?.sync_all()?;
-        }
-        let seen = fs::read_to_string(path)?.parse::<u64>()?;
-        if seen < due || seen > clock {
-            return Err("invalid reward clock receipt".into());
         }
         Ok(())
     }
@@ -122,23 +118,20 @@ impl Chain {
     fn state(&self) -> &State {
         self.entries
             .get(&self.tip)
-            .map_or(&self.initial, |e| &e.state)
+            .map_or(&self.initial, |e| e.state.as_ref().expect("the tip keeps its state"))
     }
-    fn ingest(&mut self, b: Block, persist: bool) -> R<String> {
-        self.ingest_at(b, persist, now()?)
+    fn ingest(&mut self, b: Block, from: From) -> R<String> {
+        self.ingest_from(b, from, now()?)
     }
-    fn ingest_at(&mut self, b: Block, persist: bool, clock: u64) -> R<String> {
-        if self.entries.len() >= LIMIT {
-            return Err("bounded development run full".into());
-        }
+    fn ingest_from(&mut self, b: Block, from: From, clock: u64) -> R<String> {
         let id = b.h.block_id();
         if self.entries.contains_key(&id) {
             return Err("duplicate block".into());
         }
         // Future-timestamp checks are admission policy for new blocks only, and
         // use this node's own clock. Reloading saved blocks must work even with a
-        // wrong clock (see restart_and_recovery_without_receipts_or_clock).
-        if persist {
+        // wrong clock (see restart_needs_no_clock_and_refuses_damage).
+        if !matches!(from, From::Stored(..)) {
             qoin_consensus::check_clock(b.h.timestamp, clock, qoin_consensus::max_future_drift(self.initial.net))?;
         }
         let (parent, prev) = if b.h.prev_block_id == self.initial.net {
@@ -148,28 +141,36 @@ impl Chain {
                 .entries
                 .get(&b.h.prev_block_id)
                 .ok_or("unknown parent")?;
-            (&e.state, e.tape)
+            let state = e.state.as_ref().ok_or("this branch leaves the chain too far back; add it from a configured peer")?;
+            (state, e.tape)
         };
-        let state = parent.verify(&b, &mut self.worker)?;
-        if self.initial.net == qtst() && !self.receipts.as_os_str().is_empty() {
-            if persist {
-                self.record_time(&id, &b.h.prev_block_id, clock, persist)?;
-            } else {
-                self.reload_time(&id, &b.h.prev_block_id, b.h.timestamp)?;
+        // Verified by an earlier run of this node, byte for byte.
+        let known = if let From::Stored(_, tape) = from { tape } else { None };
+        let state = match known {
+            Some(_) => parent.replay(&b)?,
+            None => parent.verify(&b, &mut self.worker)?,
+        };
+        let admitted = match from {
+            From::Mined if clock < self.due(&b.h.prev_block_id)? => return Err("QTST reward clock locked".into()),
+            From::Mined => clock,
+            From::Relayed => b.h.timestamp,
+            From::Stored(time, _) => time,
+        };
+        let tape = known.unwrap_or_else(|| record(&b.wave_seed(), &prev).1);
+        // On disk first, memory second.
+        let mut kept = None;
+        let b = match &self.store {
+            Some(store) if !matches!(from, From::Stored(..)) => {
+                let r = Record { block: b, tape, admitted };
+                store.put(&id, &r)?;
+                r.block
             }
-        }
-        let (_, tape) = record(&b.wave_seed(), &prev);
-        let label = format!("{:06}-{}.blk", b.h.height, hex::encode(id));
-        if persist {
-            let tmp = self
-                .dir
-                .join(format!(".{label}.{}.tmp", std::process::id()));
-            let mut f = File::create_new(&tmp)?;
-            f.write_all(&b.bytes())?;
-            f.sync_all()?;
-            fs::rename(tmp, self.dir.join(label))?;
-            File::open(&self.dir)?.sync_all()?;
-        }
+            Some(_) => b,
+            None => {
+                kept = Some(b.clone());
+                b
+            }
+        };
 
         let wins = state.chainwork > self.state().chainwork
             || (state.chainwork == self.state().chainwork && id < self.tip);
@@ -198,22 +199,77 @@ impl Chain {
         self.entries.insert(
             id,
             Entry {
-                block: b,
-                state,
+                height: b.h.height,
+                prev: b.h.prev_block_id,
+                admitted,
+                block: kept,
+                state: Some(state),
                 tape,
             },
         );
+        self.keep_state(id);
+        if wins {
+            self.follow_tip();
+        }
         Ok(line)
     }
-    fn at(&self, height: u64) -> R<&Entry> {
-        let mut e = self.entries.get(&self.tip).ok_or("empty")?;
-        while height < e.block.h.height {
-            e = self.entries.get(&e.block.h.prev_block_id).ok_or("parent")?;
+    /// Remember that `id` has its state in memory, and drop the oldest others.
+    fn keep_state(&mut self, id: Hash) {
+        self.index.kept.push_back(id);
+        while self.index.kept.len() > self.index.keep {
+            let old = self.index.kept.pop_front().expect("not empty");
+            if old == self.tip {
+                self.index.kept.push_back(old);
+            } else if let Some(e) = self.entries.get_mut(&old) {
+                e.state = None;
+            }
         }
-        if height != e.block.h.height {
-            return Err("unknown height".into());
+    }
+    /// Bring the by-height list in line with a new tip.
+    fn follow_tip(&mut self) {
+        let (mut path, mut id) = (Vec::new(), self.tip);
+        while let Some(e) = self.entries.get(&id) {
+            let height = e.height as usize;
+            if self.index.best.get(height) == Some(&id) {
+                break;
+            }
+            path.push(id);
+            id = e.prev;
         }
-        Ok(e)
+        self.index.best.truncate(self.entries.get(&id).map_or(0, |e| e.height as usize + 1));
+        self.index.best.extend(path.into_iter().rev());
+    }
+    /// Work out an old block's state again from the last one still in memory, or
+    /// from the start. These blocks were verified when they were added.
+    fn restore(&mut self, id: Hash) -> R<()> {
+        let (mut path, mut at) = (Vec::new(), id);
+        let mut state = loop {
+            match self.entries.get(&at) {
+                None if at == self.initial.net => break self.initial.clone(),
+                None => return Err("unknown parent".into()),
+                Some(Entry { state: Some(s), .. }) => break s.clone(),
+                Some(e) => {
+                    path.push(at);
+                    at = e.prev;
+                }
+            }
+        };
+        if path.is_empty() {
+            return Ok(());
+        }
+        for step in path.iter().rev() {
+            state = state.replay(&self.block(step)?)?;
+        }
+        self.entries.get_mut(&id).expect("found above").state = Some(state);
+        self.keep_state(id);
+        Ok(())
+    }
+    fn at(&self, height: u64) -> R<View> {
+        if self.index.best.is_empty() {
+            return Err("empty".into());
+        }
+        let id = usize::try_from(height).ok().and_then(|h| self.index.best.get(h)).ok_or("unknown height")?;
+        Ok(View { block: self.block(id)?, tape: self.entries[id].tape })
     }
     fn request(&mut self, line: &str) -> R<String> {
         let s = self.state();
@@ -370,11 +426,16 @@ impl Chain {
             }
             ["coins", owner] => {
                 let owner = parse_hash(owner)?;
+                let mut coins: Vec<_> = s.coins.iter().filter(|(_, c)| c.owner == owner).collect();
+                // A reply holds 64 KiB. Past that, list what is most useful to
+                // spend: unlocked coins first, largest first.
+                if coins.len() > MAX_COINS {
+                    coins.sort_by_key(|(_, c)| (c.unlock > s.next, std::cmp::Reverse(c.value)));
+                    coins.truncate(MAX_COINS);
+                }
                 let mut rows = String::from("UTXO");
-                for (id, c) in &s.coins {
-                    if c.owner == owner {
-                        rows.push_str(&format!("\n{} {} {}", hex::encode(id), c.value, c.unlock))
-                    }
+                for (id, c) in coins {
+                    rows.push_str(&format!("\n{} {} {}", hex::encode(id), c.value, c.unlock))
                 }
                 Ok(rows)
             }
@@ -410,9 +471,6 @@ impl Chain {
                     b.set_tone(if tone == qoin_consensus::NO_TONE { return Err("fair-launch templates name the winner's solfeggio (174..963 Hz)".into()) } else { tone })?;
                 } else if !rest.is_empty() {
                     return Err("only fair-launch chains record a solfeggio".into());
-                }
-                if s.next == 0 && qoin_consensus::genesis_network(s.net) {
-                    b.tune_genesis()?;
                 }
                 let bytes = hex::encode(b.bytes());
                 if strict {
@@ -463,21 +521,30 @@ impl Chain {
                 {
                     return Err("Part B waveform mismatch".into());
                 }
-                let result = self.ingest(b, true)?;
+                let result = self.ingest(b, From::Mined)?;
                 self.round = None;
                 Ok(result)
             }
             ["submit", bytes] => {
                 let b = Block::parse(&hex::decode(bytes)?)?;
-                if s.net == qtst() && !self.receipt(&b.h.block_id()).is_file() {
-                    return Err("complete both phases before relay".into());
+                self.ingest(b, From::Relayed)
+            }
+            // From a peer this node chose to follow. The branch may leave our
+            // chain anywhere, so an old state is worked out again if needed.
+            ["follow", bytes] => {
+                let b = Block::parse(&hex::decode(bytes)?)?;
+                if self.entries.contains_key(&b.h.prev_block_id) && !self.entries.contains_key(&b.h.block_id()) {
+                    self.restore(b.h.prev_block_id)?;
                 }
-                self.ingest(b, true)
+                self.ingest(b, From::Relayed)
             }
             _ => Err("unknown command".into()),
         }
     }
 }
+/// Rows in one `coins` reply. The longest row is 107 bytes.
+const MAX_COINS: usize = 600;
+
 fn main() -> R<()> {
     let a: Vec<_> = env::args().collect();
     if a.len() >= 3 && a[1] == "--audit-shared" {
@@ -523,6 +590,14 @@ fn main() -> R<()> {
     }
     if a.len() == 2 && a[1] == "--render-om" {
         qoin_primitives::om::render(std::io::stdout().lock())?;
+        return Ok(());
+    }
+    if a.len() == 4 && a[1] == "--export" {
+        // STORE_FOLDER OUT_FOLDER, with the node stopped: one public .blk file per block.
+        if !PathBuf::from(&a[2]).join(store::FILE).is_file() {
+            return Err("no block store in that folder".into());
+        }
+        println!("{} blocks", Store::open(&PathBuf::from(&a[2]))?.export(&PathBuf::from(&a[3]))?);
         return Ok(());
     }
     if a.len() == 2 && a[1] == "--qtst-id" {
@@ -575,41 +650,8 @@ fn main() -> R<()> {
         })
         .join(hex::encode(net));
     fs::create_dir_all(&dir)?;
-    let receipts = env::var_os("QTST_RECEIPTS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dir.join("receipts"));
-    if net == qtst() {
-        fs::create_dir_all(&receipts)?;
-    }
-    let mut chain = Chain {
-        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
-        round: None,
-        receipts,
-        dir,
-        initial: State::new(net),
-        tip: net,
-        entries: BTreeMap::new(),
-        worker: Worker::default(),
-    };
-    let mut files = vec![];
-    for f in fs::read_dir(&chain.dir)? {
-        let p = f?.path();
-        if p.extension().is_some_and(|e| e == "blk") {
-            files.push(p)
-        }
-    }
-    files.sort();
-    for p in files {
-        if p.metadata()?.len() > qoin_consensus::MAX_BLOCK_BYTES as u64 {
-            return Err("oversize block".into());
-        }
-        let b = Block::parse(&fs::read(&p)?)?;
-        let expected = format!("{:06}-{}.blk", b.h.height, hex::encode(b.h.block_id()));
-        if p.file_name().unwrap() != expected.as_str() {
-            return Err("block filename mismatch".into());
-        }
-        chain.ingest(b, false)?;
-    }
+    let mut chain = Chain::new(net, Some(Store::open(&dir)?));
+    chain.load(&dir)?;
     // QOIN mainnet has no pinned genesis yet, so QOIN-RC opens an empty store
     // that refuses every block 0 (the retired RC fixture included).
     println!(
@@ -626,8 +668,22 @@ fn main() -> R<()> {
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect();
-    if (public.is_some() || !peers.is_empty()) && !open_network(net) {
-        return Err("QTST and QOIN-RC stay loopback only: no public port or peers".into());
+    let sealed = env::var("QOIN_SEALED_ADDR").ok().filter(|s| !s.is_empty());
+    let allowed = peers::keys(&env::var("QOIN_PEER_KEYS").unwrap_or_default())?;
+    check_peers(net, public.is_some(), &peers, sealed.is_some() && allowed.is_empty())?;
+    let me = if sealed.is_some() || peers.iter().any(|p| p.starts_with("fotr://")) {
+        let path = env::var_os("QOIN_NODE_KEY").map_or_else(|| PathBuf::from(&a[1]).join("node.fotr"), PathBuf::from);
+        let me = Arc::new(peers::identity(&path)?);
+        println!("peer key {}", me.public().fingerprint());
+        Some(me)
+    } else {
+        None
+    };
+    if let (Some(addr), Some(me)) = (sealed, &me) {
+        let listener = TcpListener::bind(&addr)?;
+        println!("sealed {} (read, relay and shares only)", listener.local_addr()?);
+        let (me, jobs) = (me.clone(), jobs.clone());
+        thread::spawn(move || peers::serve(listener, me, allowed, jobs));
     }
     if let Some(addr) = public {
         let listener = TcpListener::bind(&addr)?;
@@ -637,7 +693,7 @@ fn main() -> R<()> {
     }
     if !peers.is_empty() {
         let jobs = jobs.clone();
-        thread::spawn(move || follow(peers, jobs));
+        thread::spawn(move || follow(peers, me, jobs));
     }
     {
         let jobs = jobs.clone();
@@ -692,9 +748,26 @@ fn public_command(line: &str) -> bool {
         .is_some_and(|c| PUBLIC.contains(&c))
 }
 
-/// Networks that may open a public port or follow peers.
+/// Networks that may open a plain public port or follow plain peers.
 fn open_network(net: Hash) -> bool {
     net != qtst() && net != mainnet_id()
+}
+/// QTST and the QOIN candidate only talk to peers over sealed channels with
+/// keys named on both sides. Nothing falls back to a plain connection.
+fn check_peers(net: Hash, public: bool, peers: &[String], sealed_to_anyone: bool) -> R<()> {
+    if open_network(net) {
+        return Ok(());
+    }
+    if public {
+        return Err("this network has no plain public port; use QOIN_SEALED_ADDR".into());
+    }
+    if peers.iter().any(|p| !p.starts_with("fotr://")) {
+        return Err("this network only follows fotr://HOST:PORT#KEY peers".into());
+    }
+    if sealed_to_anyone {
+        return Err("name the peers you accept in QOIN_PEER_KEYS".into());
+    }
+    Ok(())
 }
 
 fn ask(jobs: &mpsc::Sender<Job>, line: String, public: bool) -> Option<String> {
@@ -736,10 +809,10 @@ fn serve_public(server: TcpListener, jobs: mpsc::Sender<Job>) {
 
 /// Pull blocks from peers whose best chain has more work than ours. Every
 /// block goes through the same validation as a local submit.
-fn follow(peers: Vec<String>, jobs: mpsc::Sender<Job>) {
+fn follow(peers: Vec<String>, me: Option<Arc<qoin_p2p::Identity>>, jobs: mpsc::Sender<Job>) {
     loop {
         for peer in &peers {
-            if let Err(e) = pull(peer, &jobs) {
+            if let Err(e) = pull(peer, me.as_deref(), &jobs) {
                 println!("peer {peer}: {e}");
             }
         }
@@ -747,9 +820,10 @@ fn follow(peers: Vec<String>, jobs: mpsc::Sender<Job>) {
     }
 }
 
-fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
+fn pull(peer: &str, me: Option<&qoin_p2p::Identity>, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
+    let peer = &mut qoin_p2p::Link::open(peer, me)?;
     let ours = ask(jobs, "status".into(), false).ok_or("node busy")?;
-    let theirs = qoin_p2p::rpc(peer, "status")?;
+    let theirs = peer.ask("status")?;
     let (o, t): (Vec<_>, Vec<_>) = (
         ours.split_whitespace().collect(),
         theirs.split_whitespace().collect(),
@@ -762,15 +836,18 @@ fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
         return pull_pool(peer, jobs);
     }
     let height: u64 = t[2].parse().map_err(|_| "bad status")?;
-    if height > LIMIT as u64 {
-        return Err("peer outside the bounded run".into());
-    }
-    for n in 0..height {
-        let block = qoin_p2p::rpc(peer, &format!("get {n}"))?;
+    let mine: u64 = o[2].parse().map_err(|_| "bad status")?;
+    // Start where the two chains part instead of at the first block.
+    let start = qoin_p2p::fork_height(mine.min(height), |n| {
+        let get = format!("get {n}");
+        Ok(peer.ask(&get)? == ask(jobs, get, false).ok_or("node busy")?)
+    })?;
+    for n in start..height {
+        let block = peer.ask(&format!("get {n}"))?;
         if block.len() > 2 * qoin_consensus::MAX_BLOCK_BYTES || !block.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("bad block from peer".into());
         }
-        let result = ask(jobs, format!("submit {block}"), false).ok_or("node busy")?;
+        let result = ask(jobs, format!("follow {block}"), false).ok_or("node busy")?;
         if let Some(e) = result.strip_prefix("ERR ") {
             if e != "duplicate block" {
                 return Err(format!("height {n}: {e}"));
@@ -782,8 +859,8 @@ fn pull(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
 
 /// Copy a peer's waiting proofs, so whichever node makes the next block pays
 /// the listeners and icelinkers of both. Every proof is checked again here.
-fn pull_pool(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
-    let Ok(pool) = qoin_p2p::rpc(peer, "pool") else { return Ok(()) };
+fn pull_pool(peer: &mut qoin_p2p::Link, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
+    let Ok(pool) = peer.ask("pool") else { return Ok(()) };
     let limit = 2 * (qoin_consensus::rewards::MAX_SHARES + qoin_consensus::rewards::MAX_VERIFIERS);
     for line in pool.lines().skip(1).take(limit) {
         if line.starts_with("share ") || line.starts_with("verify ") {
@@ -796,16 +873,7 @@ fn pull_pool(peer: &str, jobs: &mpsc::Sender<Job>) -> Result<(), String> {
 
 #[test]
 fn shorter_harder_chain_wins() -> R<()> {
-    let mut c = Chain {
-        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
-        round: None,
-        dir: PathBuf::new(),
-        receipts: PathBuf::new(),
-        initial: State::new(qtst()),
-        tip: qtst(),
-        entries: BTreeMap::new(),
-        worker: Worker::default(),
-    };
+    let mut c = Chain::new(qtst(), None);
     let t = c.initial.timestamp;
     let mut parent = qtst();
     for (i, delta) in [0, 345900, 346200, 346500].into_iter().enumerate() {
@@ -820,12 +888,12 @@ fn shorter_harder_chain_wins() -> R<()> {
         if i == 0 {
             parent = b.h.block_id();
         }
-        c.ingest_at(b, false, t + 400000)?;
+        c.ingest_from(b, From::Relayed, t + 400000)?;
     }
     assert_eq!((c.state().next, c.state().chainwork), (4, 20));
     for delta in [300, 600] {
         let mut b = c.entries[&parent]
-            .state
+            .state.as_ref().unwrap()
             .template([8; 32], None, t + delta)?;
         b.seal(
             [7; 32],
@@ -835,7 +903,7 @@ fn shorter_harder_chain_wins() -> R<()> {
             b.h.nonce += 1;
         }
         parent = b.h.block_id();
-        c.ingest_at(b, false, t + 400000)?;
+        c.ingest_from(b, From::Relayed, t + 400000)?;
     }
     assert_eq!((c.state().next, c.state().chainwork), (3, 24));
     assert_eq!(c.tip, parent);
@@ -850,16 +918,7 @@ fn reward_spacing_and_restart() -> R<()> {
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
     fs::create_dir(&d)?;
-    let fresh = || Chain {
-        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
-        round: None,
-        dir: d.clone(),
-        receipts: d.clone(),
-        initial: State::new(qtst()),
-        tip: qtst(),
-        entries: BTreeMap::new(),
-        worker: Worker::default(),
-    };
+    let fresh = || Chain::new(qtst(), Some(Store::open(&d).unwrap()));
     let mut c = fresh();
     let time = c.initial.timestamp;
     let start = time + 1000;
@@ -871,9 +930,10 @@ fn reward_spacing_and_restart() -> R<()> {
     while !c.worker.valid(&genesis.h, &qtst())? {
         genesis.h.nonce += 1;
     }
-    c.ingest_at(genesis.clone(), true, start)?;
+    c.ingest_from(genesis, From::Mined, start)?;
+    drop(c);
     let mut c = fresh();
-    c.ingest_at(genesis, false, start + 10)?;
+    c.load(&d)?;
     let mut next = c.state().template([3; 32], None, time + 300)?;
     next.seal(
         [8; 32],
@@ -884,7 +944,7 @@ fn reward_spacing_and_restart() -> R<()> {
         let mut invalid = next.clone();
         invalid.h.timestamp = time + gap;
         assert!(c
-            .ingest_at(invalid, true, start + 400)
+            .ingest_from(invalid, From::Mined, start + 400)
             .unwrap_err()
             .to_string()
             .contains("300 seconds"));
@@ -895,17 +955,17 @@ fn reward_spacing_and_restart() -> R<()> {
     let mut future = next.clone();
     future.h.timestamp = start + 1;
     assert_eq!(
-        c.ingest_at(future, true, start).unwrap_err().to_string(),
+        c.ingest_from(future, From::Mined, start).unwrap_err().to_string(),
         "future timestamp"
     );
     assert_eq!(
-        c.ingest_at(next.clone(), true, start + 299)
+        c.ingest_from(next.clone(), From::Mined, start + 299)
             .unwrap_err()
             .to_string(),
         "QTST reward clock locked"
     );
     assert_eq!(c.state().issued, 1337013370);
-    c.ingest_at(next, true, start + 300)?;
+    c.ingest_from(next, From::Mined, start + 300)?;
     assert_eq!(c.state().issued, 2674026740);
     fs::remove_dir_all(d)?;
     Ok(())
@@ -913,16 +973,7 @@ fn reward_spacing_and_restart() -> R<()> {
 
 #[test]
 fn no_shortcut_for_first_reward() -> R<()> {
-    let mut c = Chain {
-        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None,
-        round: None,
-        dir: PathBuf::new(),
-        receipts: PathBuf::new(),
-        initial: State::new(qtst()),
-        tip: qtst(),
-        entries: BTreeMap::new(),
-        worker: Worker::default(),
-    };
+    let mut c = Chain::new(qtst(), None);
     let raw = c.request(&format!("template {} -", hex::encode([5u8; 32])))?;
     let b = Block::parse(&hex::decode(&raw)?)?;
     let seed = b.wave_seed();
@@ -969,11 +1020,7 @@ fn no_shortcut_for_first_reward() -> R<()> {
 #[test]
 fn pool_snapshot_and_replay() -> R<()> {
     let net = qoin_consensus::om_id();
-    let mut chain = Chain {
-        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None, dir: PathBuf::new(),
-        receipts: PathBuf::new(), initial: State::new(net), tip: net,
-        entries: BTreeMap::new(), worker: Worker::default(),
-    };
+    let mut chain = Chain::new(net, None);
     let mut proof = qoin_consensus::Share{owner:[2;32], nonce:0, tone: qoin_consensus::NO_TONE};
     while !proof.valid(net,0,chain.initial.bits()?,&mut chain.worker)? { proof.nonce+=1; }
     let submit = format!("share {} {} {}",hex::encode(net),hex::encode(proof.owner),proof.nonce);
@@ -984,7 +1031,7 @@ fn pool_snapshot_and_replay() -> R<()> {
     assert_eq!(b.shares(), &[proof]);
     b.seal([11;32],qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(),false));
     while !chain.worker.valid(&b.h,&net)? { b.h.nonce+=1; }
-    chain.ingest_at(b.clone(),false,b.h.timestamp)?;
+    chain.ingest_from(b.clone(),From::Relayed,b.h.timestamp)?;
     assert!(chain.pending.is_empty());
     assert!(chain.request(&submit).is_err());
     assert_eq!(chain.request("reveal 0")?,format!("{:016X}",b.reveal()));
@@ -997,11 +1044,7 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
     let net = qoin_consensus::rehearsal_id();
     assert_ne!(net, qoin_consensus::om_id());
     assert_ne!(net, mainnet_id());
-    let node = || Chain {
-        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None, dir: PathBuf::new(),
-        receipts: PathBuf::new(), initial: State::new(net), tip: net,
-        entries: BTreeMap::new(), worker: Worker::default(),
-    };
+    let node = || Chain::new(net, None);
     let (mut chain, mut peer) = (node(), node());
     assert!(chain.request("status")?.starts_with("OM-REHEARSAL "));
     let bits = chain.initial.bits()?;
@@ -1020,7 +1063,7 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
     let finish = |c: &mut Chain, b: &mut Block| -> R<String> {
         b.seal([11; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
         while !c.worker.valid(&b.h, &net)? { b.h.nonce += 1; }
-        c.ingest_at(b.clone(), false, b.h.timestamp)
+        c.ingest_from(b.clone(), From::Relayed, b.h.timestamp)
     };
     assert!(finish(&mut chain, &mut b0)?.contains("payout=13.37013370"));
     // The same bytes never verify on the OM anchor or the mainnet candidate.
@@ -1033,7 +1076,7 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
     while !v.valid_on(net, b0.h.block_id(), sine, 1, chain.state().bits()?, &mut chain.worker)? { v.nonce += 1; }
     chain.request(&format!("verify {} {} {}", hex::encode(b0.h.block_id()), hex::encode(v.owner), v.nonce))?;
     // A peer that has block 0 can take over both waiting proofs.
-    peer.ingest_at(b0.clone(), false, b0.h.timestamp)?;
+    peer.ingest_from(b0.clone(), From::Relayed, b0.h.timestamp)?;
     let pool = chain.request("pool")?;
     assert_eq!(pool.lines().count(), 3);
     for line in pool.lines().skip(1) { peer.request(line)?; }
@@ -1060,67 +1103,212 @@ fn rehearsal_pool_pays_the_whole_round_and_stays_off_mainnet() -> R<()> {
     Ok(())
 }
 
+#[cfg(test)]
+fn scratch(name: &str) -> R<PathBuf> {
+    let dir = env::temp_dir().join(format!("{name}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
+    fs::create_dir(&dir)?;
+    Ok(dir)
+}
+
+/// Restart with a wrong clock, take over an older node's block files, accept
+/// the same blocks on a node that shares nothing, and refuse a damaged store.
 #[test]
-fn restart_and_recovery_without_receipts_or_clock() -> R<()> {
-    let base = env::temp_dir().join(format!(
-        "qtst-recover-{}-{}",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-    ));
-    let (blocks, old, new) = (base.join("blocks"), base.join("old"), base.join("new"));
-    for d in [&blocks, &old, &new] {
-        fs::create_dir_all(d)?;
-    }
-    let chain = |receipts: &PathBuf| Chain {
-        pending: Default::default(), verifiers: Default::default(), ready: Default::default(), sine: None, round: None, dir: blocks.clone(),
-        receipts: receipts.clone(), initial: State::new(qtst()), tip: qtst(),
-        entries: BTreeMap::new(), worker: Worker::default(),
-    };
-    let mine = |c: &mut Chain, time: u64, clock: u64| -> R<Block> {
+fn restart_needs_no_clock_and_refuses_damage() -> R<()> {
+    let base = scratch("qtst-recover")?;
+    let dir = |n: &str| -> R<PathBuf> { let d = base.join(n); fs::create_dir_all(&d)?; Ok(d) };
+    let open = |d: &PathBuf| -> R<Chain> { Ok(Chain::new(qtst(), Some(Store::open(d)?))) };
+    let solve = |c: &mut Chain, time: u64| -> R<Block> {
         let mut b = c.state().template([3; 32], None, time)?;
         b.seal([7; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
         while !c.worker.valid(&b.h, &qtst())? { b.h.nonce += 1; }
-        c.ingest_at(b.clone(), true, clock)?;
         Ok(b)
     };
-    let mut c = chain(&old);
+    let a = dir("a")?;
+    let mut c = open(&a)?;
     let time = c.initial.timestamp;
-    let g = mine(&mut c, time, time + 1000)?;
-    let n = mine(&mut c, time + 300, time + 1300)?;
-    let issued = c.state().issued;
-    let reload = |c: &mut Chain, clock: u64| -> R<()> {
-        let mut files: Vec<_> = fs::read_dir(&blocks)?.map(|f| f.map(|f| f.path())).collect::<Result<_, _>>()?;
-        files.sort();
-        for p in files {
-            c.ingest_at(Block::parse(&fs::read(p)?)?, false, clock)?;
+    let g = solve(&mut c, time)?;
+    c.ingest_from(g.clone(), From::Mined, time + 1000)?;
+    let n = solve(&mut c, time + 300)?;
+    // A store lets only one node in at a time.
+    assert!(Store::open(&a).is_err());
+    c.ingest_from(n.clone(), From::Mined, time + 1300)?;
+    let (issued, tip) = (c.state().issued, c.tip);
+    drop(c);
+    // `load` never asks for the time, and keeps the recorded admission times.
+    let mut c = open(&a)?;
+    c.load(&a)?;
+    assert_eq!((c.state().issued, c.tip, c.due(&tip)?), (issued, tip, time + 1600));
+    assert_eq!(c.at(1)?.block.bytes(), n.bytes());
+
+    // Another node, with its own folder, takes the same blocks from a relay.
+    let b = dir("b")?;
+    let mut other = open(&b)?;
+    for x in [&g, &n] {
+        other.ingest_from(x.clone(), From::Relayed, time + 1300)?;
+    }
+    assert!(other.state() == c.state() && other.tip == tip);
+    // It goes on mining, no faster than one block in 300 seconds.
+    let next = solve(&mut other, time + 600)?;
+    assert_eq!(other.ingest_from(next.clone(), From::Mined, time + 599).unwrap_err().to_string(), "future timestamp");
+    assert_eq!(other.ingest_from(next.clone(), From::Relayed, time + 599).unwrap_err().to_string(), "future timestamp");
+    other.ingest_from(next, From::Mined, time + 600)?;
+    assert_eq!(other.state().issued, issued + 1_337_013_370);
+
+    // Files from before the database: read once, checked, left in place.
+    let old = dir("old")?;
+    assert_eq!(c.store.as_ref().unwrap().export(&old)?, 2);
+    for _ in 0..2 {
+        let mut moved = open(&old)?;
+        moved.load(&old)?;
+        assert!(moved.tip == tip && moved.store.as_ref().unwrap().keys()?.len() == 2);
+    }
+    assert_eq!(fs::read_dir(&old)?.filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|e| e == "blk")).count(), 2);
+    drop(c);
+
+    // One changed byte of a stored block stops the node instead of changing the chain.
+    let file = a.join(store::FILE);
+    let mut raw = fs::read(&file)?;
+    let (needle, mut hits) = (n.bytes()[..104].to_vec(), 0);
+    for at in 0..raw.len() - needle.len() {
+        if raw[at..at + needle.len()] == needle[..] {
+            raw[at + 16] ^= 1;
+            hits += 1;
         }
-        Ok(())
-    };
-    // Restart with the old receipts but a clock that is far behind.
-    let mut r = chain(&old);
-    reload(&mut r, 1)?;
-    assert_eq!((r.state().issued, r.tip), (issued, n.h.block_id()));
-    // Recovery on a new machine: only the block files, no receipts folder.
-    let mut fresh = chain(&new);
-    reload(&mut fresh, 1)?;
-    assert_eq!((fresh.state().issued, fresh.tip), (issued, n.h.block_id()));
-    assert!(fresh.receipt(&g.h.block_id()).is_file());
-    let owner = hex::encode([3u8; 32]);
-    assert_eq!(fresh.request(&format!("balance {owner}"))?, c.request(&format!("balance {owner}"))?);
-    // The recovered node keeps mining; the 300 s reward clock still applies.
-    let mut next = fresh.state().template([3; 32], None, time + 600)?;
-    next.seal([9; 32], qoin_primitives::tape_b::WaveHalf::full(next.wave_seed(), false));
-    while !fresh.worker.valid(&next.h, &qtst())? { next.h.nonce += 1; }
-    assert_eq!(
-        fresh.ingest_at(next.clone(), true, time + 599).unwrap_err().to_string(),
-        "future timestamp"
-    );
-    fresh.ingest_at(next, true, time + 900)?;
-    assert_eq!(fresh.state().issued, issued + 1_337_013_370);
-    // A forged early receipt is still refused on reload.
-    fs::write(fresh.receipt(&n.h.block_id()), (time + 1).to_string())?;
-    let mut forged = chain(&new);
-    assert!(reload(&mut forged, 1).is_err());
+    }
+    assert!(hits > 0);
+    fs::write(&file, raw)?;
+    assert!(open(&a).and_then(|mut c| c.load(&a)).is_err());
     fs::remove_dir_all(base)?;
+    Ok(())
+}
+
+/// Two nodes with separate stores over the sealed port: keys are checked both
+/// ways, the follower catches up, and local commands stay local.
+#[test]
+fn sealed_peers_sync_and_strangers_are_refused() -> R<()> {
+    use qoin_p2p::{Identity, Link};
+    let net = [9; 32];
+    // The chain and its RandomX worker stay on the thread that opened them.
+    let run = |dir: PathBuf| {
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        thread::spawn(move || { let mut chain = Chain::new(net, Some(Store::open(&dir).unwrap())); chain.load(&dir).unwrap(); for job in inbox {
+            let r = if job.public && !public_command(&job.line) { "ERR not available on the public port".into() }
+                else { chain.request(&job.line).unwrap_or_else(|e| format!("ERR {e}")) };
+            let _ = job.reply.send(r);
+        } });
+        jobs
+    };
+    let (da, db) = (scratch("sealed-a")?, scratch("sealed-b")?);
+    let mut a = Chain::new(net, Some(Store::open(&da)?));
+    for _ in 0..4 {
+        let mut b = a.state().template([1; 32], None, 1)?;
+        while !a.worker.valid(&b.h, &net)? { b.h.nonce += 1; }
+        a.ingest(b, From::Relayed)?;
+    }
+    drop(a);
+    let (a, b) = (run(da.clone()), run(db.clone()));
+    let key = da.join("node.fotr");
+    let server = Arc::new(peers::identity(&key)?);
+    assert_eq!(peers::identity(&key)?.public().fingerprint(), server.public().fingerprint());
+    let (friend, stranger) = (Identity::generate()?, Identity::generate()?);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let at = listener.local_addr()?;
+    let peer = format!("fotr://{at}#{}", server.public().fingerprint());
+    let allowed = peers::keys(&friend.public().fingerprint())?;
+    { let (a, server) = (a.clone(), server.clone()); thread::spawn(move || peers::serve(listener, server, allowed, a)); }
+
+    for who in [None, Some(&stranger)] {
+        assert!(Link::open(&peer, who)?.ask("status").unwrap_err().contains("does not know your key"));
+    }
+    let wrong = format!("fotr://{at}#{}", stranger.public().fingerprint());
+    assert!(Link::open(&wrong, Some(&friend)).is_err());
+    // A plain client on the sealed port gets nothing.
+    assert!(qoin_p2p::rpc(at.port(), "status").is_err());
+    let mut link = Link::open(&peer, Some(&friend))?;
+    for local in ["template x -", "follow 00", "seal 00 00"] {
+        assert!(link.ask(local).unwrap_err().contains("not available"));
+    }
+    pull(&peer, Some(&friend), &b)?;
+    assert_eq!(ask(&b, "status".into(), false), ask(&a, "status".into(), false));
+    assert!(ask(&b, "status".into(), false).unwrap().split(' ').nth(2) == Some("4"));
+    fs::remove_dir_all(da)?;
+    fs::remove_dir_all(db)?;
+    Ok(())
+}
+
+#[test]
+fn gated_networks_never_use_plain_peers() {
+    let (plain, sealed) = (vec!["10.0.0.1:47101".to_owned()], vec!["fotr://10.0.0.1:47120#00".to_owned()]);
+    for net in [qtst(), mainnet_id()] {
+        assert!(check_peers(net, true, &[], false).is_err());
+        assert!(check_peers(net, false, &plain, false).is_err());
+        assert!(check_peers(net, false, &sealed, true).is_err());
+        assert!(check_peers(net, false, &sealed, false).is_ok());
+    }
+    assert!(check_peers([9; 32], true, &plain, true).is_ok());
+}
+
+/// Old states dropped from memory, a restart, and a peer's branch
+/// that leaves the chain before the oldest state in memory.
+#[test]
+fn long_chain_restart_and_deep_branch() -> R<()> {
+    let dir = scratch("qdev-long")?;
+    let net = [9; 32];
+    let open = || { let mut c = Chain::new(net, Some(Store::open(&dir).unwrap())); c.index.keep = 8; c };
+    let mine = |c: &mut Chain, from: &State, owner: u8| -> R<Block> {
+        let mut b = from.template([owner; 32], None, 1)?;
+        while !c.worker.valid(&b.h, &net)? {
+            b.h.nonce += 1;
+        }
+        Ok(b)
+    };
+    // QOIN_LONG_TEST=530 passes the old limit. In release that takes five minutes.
+    let long = env::var("QOIN_LONG_TEST").map_or(Ok(30), |n| n.parse::<u64>())?;
+    let mut c = open();
+    let mut early = None;
+    for n in 0..long {
+        let from = c.state().clone();
+        let b = mine(&mut c, &from, 1)?;
+        c.ingest(b, From::Relayed)?;
+        if n == 4 {
+            early = Some(c.state().clone());
+        }
+    }
+    assert_eq!(c.state().next, long);
+    assert_eq!(c.entries.values().filter(|e| e.state.is_some()).count(), 8);
+    assert_eq!(c.at(3)?.block.h.height, 3);
+    assert!(c.at(long).is_err());
+
+    // Restart. The blocks were verified before, so no proof of work is needed.
+    let (state, tape) = (c.state().clone(), c.at(long - 1)?.tape);
+    assert!(c.entries.values().all(|e| e.block.is_none()));
+    drop(c);
+    let started = Instant::now();
+    let mut r = open();
+    r.load(&dir)?;
+    println!("reloaded {long} blocks in {:?}", started.elapsed());
+    assert!(*r.state() == state && r.at(long - 1)?.tape == tape);
+
+    // A longer branch from height 5. A stranger can't start it; a peer we follow can.
+    let mut side = early.expect("mined");
+    for n in side.next..=long {
+        let b = mine(&mut r, &side, 2)?;
+        side = side.replay(&b)?;
+        let raw = hex::encode(b.bytes());
+        if n == 5 {
+            assert!(r.request(&format!("submit {raw}")).unwrap_err().to_string().contains("too far back"));
+        }
+        r.request(&format!("follow {raw}"))?;
+    }
+    assert!(*r.state() == side && r.state().next == long + 1);
+    assert_eq!((r.at(4)?.block.miner, r.at(5)?.block.miner, r.at(long)?.block.miner), ([1; 32], [2; 32], [2; 32]));
+    // And the restart after a reorganisation lands on the same tip.
+    let (tip, best) = (r.tip, r.index.best.clone());
+    drop(r);
+    let mut again = open();
+    again.load(&dir)?;
+    assert!(again.tip == tip && again.index.best == best);
+    drop(again);
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

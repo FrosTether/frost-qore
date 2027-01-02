@@ -67,11 +67,14 @@ def main():
             payers = [run("qoinlocker", "new", tmp / f"payout{i}.qme") for i in range(3)]
             trainer = run("qoinlocker", "new", tmp / "trainer.qme")
             charter = tmp / "charter.txt"
-            net = run("qoin-genesis", "charter", charter, "throwaway-test", hz, int(time.time()), 2, *keys, "--payout", *payers).split()[0][8:]
+            imprint = run("qoin-genesis", "imprint", "tone", 528, tmp / "imprint").removeprefix("imprint=")
+            assert run("qoin-genesis", "check-imprint", imprint, tmp / "imprint") == "tone 528Hz"
+            assert "quaron" in run("qoin-genesis", "imprint", "tone", 432, tmp / "no", fail=True)
+            net = run("qoin-genesis", "charter", charter, "throwaway-test", hz, int(time.time()), imprint, 2, *keys, "--payout", *payers).split()[0][8:]
             other = tmp / "other.txt"
-            run("qoin-genesis", "charter", other, "throwaway-test", hz, int(time.time()), 1, *keys)
+            run("qoin-genesis", "charter", other, "throwaway-test", hz, int(time.time()), imprint, 1, *keys)
             assert gw.network(charter.read_bytes()).hex() == net
-            env = dict(QOIN_CHARTER=str(charter), QOIN_TONE=hz)
+            env = dict(QOIN_CHARTER=str(charter), QOIN_TONE="528")
             public = free_port()
             a, port = node(tmp / "A", charter, QOIN_PUBLIC_ADDR=f"127.0.0.1:{public}")
             procs.append(a)
@@ -109,7 +112,7 @@ def main():
                 return out
 
             try:
-                rpc(port, f"template {miner} {approve('miner', 'x').read_bytes().hex()} {hz}")
+                rpc(port, f"template {miner} {approve('miner', 'x').read_bytes().hex()} 528")
                 raise AssertionError("an outsider approved a payout")
             except ValueError as e:
                 print("outsider:", e, flush=True)
@@ -123,6 +126,7 @@ def main():
             a, port = node(tmp / "A", charter, QOIN_PUBLIC_ADDR=f"127.0.0.1:{public}")
             procs.append(a)
             assert rpc(port, "status") == before and rpc(port, "get 0") == block0
+            assert (tmp / "A/GENESIS-TEST" / net / "chain.redb").is_file()
 
             # A later invite-only fork: two of the three genesis keys let someone in.
             fork = run("qoin-genesis", "fork", charter, 2, before.split()[3])

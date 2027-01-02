@@ -1,6 +1,6 @@
 # Public admission review (proposal; not activated)
 
-QTST v4 remains loopback-only. Its shared receipt directory is not a distributed consensus mechanism. Do not expose its RPC or deploy mainnet.
+The shared receipt directory is gone: each node admits blocks from its own store and clock. QTST accepts remote peers only over sealed channels with keys named on both sides. Do not expose its RPC or deploy mainnet.
 
 ## Proposed next implementation
 
@@ -8,7 +8,7 @@ Separate local mining job pacing from deterministic block validation. Introduce 
 
 ## Acceptance tests (not yet executed)
 
-- Two nodes with disjoint data directories accept the same valid fixture without shared receipts.
+- Two nodes with disjoint data directories accept the same valid fixture without shared receipts. Covered by `restart_needs_no_clock_and_refuses_damage`.
 - Replay after restart yields identical state and chainwork.
 - Invalid parent, target, proof, commitment, signature and excess subsidy are rejected independently.
 - Future timestamp policy is bounded and retryable; historical replay does not depend on arrival time.

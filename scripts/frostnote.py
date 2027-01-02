@@ -36,9 +36,17 @@ def seed_for(b):
     return H(b"QTST_WAVE_V4", NET, b[24:56], b[8:24], b[88:96], root)
 
 
+def carrier(seed):
+    """The tone in Hz: one the seed names (a genesis charter's), or one of the nine."""
+    for hz in CARRIERS:
+        if seed[:8] == b"TONE%04d" % hz:
+            return hz
+    return CARRIERS[int.from_bytes(seed[:8], "little") % 9]
+
+
 def params(seed):
-    a, _, l, r = struct.unpack("<QQII", seed[:24])
-    left = CARRIERS[a % 9] * 10**9
+    l, r = struct.unpack("<II", seed[16:24])
+    left = carrier(seed) * 10**9
     return (left, left + OFFSETS[0]), (l, r)
 
 
@@ -101,9 +109,9 @@ def read_exact(sock, count):
     return bytes(data)
 
 
-def rpc(port, command):
+def rpc(port, command, timeout=3):
     payload = command.encode("ascii")
-    with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
         sock.sendall(b"QDEV" + struct.pack(">I", len(payload)) + payload)
         frame = read_exact(sock, 8)
         size = struct.unpack_from(">I", frame, 4)[0]
@@ -120,7 +128,7 @@ def try_active_block(port, height, call=rpc):
     if len(fields) != 7 or fields[:2] != ["QTST", NET.hex()]:
         raise ValueError("Expected the matching QTST v4 node on loopback")
     count = int(fields[2])
-    if not 0 <= height < count <= 512:
+    if not 0 <= height < count:
         raise ValueError("Block height is not present on the active chain")
     raw = call(port, f"get {height}")
     if len(raw) not in (352, 11102):

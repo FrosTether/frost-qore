@@ -26,7 +26,7 @@ def active(port, height):
     state = rpc(port, "status").split()
     if len(state) != 7 or state[:2] != ["QOIN-RC", NET.hex()]:
         raise ValueError("Expected QOIN-RC")
-    if not 1 <= height < int(state[2]) <= 512:
+    if not 1 <= height < int(state[2]):
         raise ValueError("Expected a post-fixture height on the active chain")
     if block_id(bytes.fromhex(rpc(port, "get 0"))) != GENESIS:
         raise ValueError("Unexpected rehearsal genesis")

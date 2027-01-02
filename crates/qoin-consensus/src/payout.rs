@@ -1,6 +1,7 @@
 //! Payouts from the held training and audit coins. A test genesis charter names
 //! three keys. Each approval is a signed record in a block, and the second one that
 //! names the same part, address and amount pays it. Nothing here looks at AI work.
+use std::collections::BTreeMap;
 use super::*;
 use qoin_primitives::genesis::{Charter, PAYOUT_THRESHOLD};
 

@@ -71,8 +71,12 @@ def audit(root):
     limit = re.search(r'const LIMIT: usize = (\d+);', node)
     if limit:
         blockers.append('Node has an entry limit of ' + limit[1] + '; replace bounded in-memory ledger with durable, crash-safe scalable storage.')
-    if 'QTST and QOIN-RC stay loopback only' in node:
+    elif 'mod store;' not in node:
+        blockers.append('Node has no durable block store; replace bounded in-memory ledger with durable, crash-safe scalable storage.')
+    if 'QTST and QOIN-RC stay loopback only' in node or 'mod peers;' not in node:
         blockers.append('Candidate rejects remote peers; implement authenticated, rate-limited production transport.')
+    elif 'check_peers(net,' not in node or 'this network only follows fotr://' not in node:
+        blockers.append('Candidate could follow plain peers; keep it on sealed peers with named keys.')
     blockers.extend([
         'Independent two-node genesis, PoW, reorg, restart and matured payment verification required.',
         'Private transaction and post-quantum wallet/transport audit evidence required.',

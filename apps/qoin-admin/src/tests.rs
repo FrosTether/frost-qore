@@ -10,7 +10,7 @@ const NET: &str = "1111111111111111111111111111111111111111111111111111111111111
 const OWNER: &str = "22222222222222222222222222222222222222222222222222222222222222bb";
 
 /// A stand-in node on a loopback port that answers from a table, and records
-/// every submit it receives.
+/// every block it receives.
 struct Fake {
     addr: String,
     answers: Arc<Mutex<HashMap<String, String>>>,
@@ -33,7 +33,7 @@ fn fake(answers: &[(&str, &str)]) -> Fake {
             let Ok(line) = qoin_p2p::read(&stream) else {
                 continue;
             };
-            let reply = if let Some(b) = line.strip_prefix("submit ") {
+            let reply = if let Some(b) = line.strip_prefix("follow ") {
                 s.lock().unwrap().push(b.to_owned());
                 "accepted".to_owned()
             } else {
