@@ -9,6 +9,8 @@ Canonical FrostQoin source: node, FrostWeaver miner, Qoin.me wallet, IceLynx obs
 | Google-Qore | [Offline simulator](apps/google-qore/) | Explore two-qubit circuits and export Cirq programs. |
 | Temporal Beacon | [Portal and verifier](apps/temporal-portal/) | Verify UTC stamps independently of the Qoin ledger. |
 
+Where it all started: [Origins](origins/), the story of Finux and a copy of it.
+
 Use this repository for new FrostQore work. The [qoin-qore](https://github.com/FrosTether/qoin-qore) placeholder and [FrostChain-core](https://github.com/FrosTether/FrostChain-core) project outline are historical. The original [FrostChain outline](https://github.com/FrosTether/Finux/blob/a3e4ad724754f4686e10368af4a3dd59763a1663/docs/legacy-repositories/FrostChain-core/README.md) remains available in Finux.
 
 ## Mainnet activation
