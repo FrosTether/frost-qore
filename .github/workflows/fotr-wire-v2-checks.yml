@@ -1,0 +1,25 @@
+name: fOTR wire profile and bounds
+on:
+  pull_request:
+    paths:
+      - 'crates/qoin-fotr/**'
+      - 'test-vectors/fotr-wire-v2.*'
+      - 'scripts/check-fotr-wire-vectors.py'
+      - '.github/workflows/fotr-wire-v2-checks.yml'
+permissions:
+  contents: read
+jobs:
+  wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_BUILD_JOBS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup override set 1.88.0
+          python3 scripts/check-fotr-wire-vectors.py
+          cargo test --locked -p qoin-fotr -p fotrgate
