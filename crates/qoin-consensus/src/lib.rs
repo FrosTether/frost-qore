@@ -100,7 +100,7 @@ pub fn sine_network(net: Hash) -> bool {
 pub use qoin_pow::{qtst, work};
 use qoin_primitives::asert::{paced_target, Pace, ORIGINAL_PACE, STEERED_PACE, U256};
 use qoin_primitives::{genesis, hash, header::*, monetary::*, Hash};
-use std::collections::BTreeMap;
+use imbl::OrdMap;
 pub type R<T> = Result<T, &'static str>;
 pub const EMPTY: Hash = [0; 32];
 pub fn parse_hash(s: &str) -> R<Hash> {
@@ -496,7 +496,7 @@ impl Block {
         if self.h.magic == DEV_MAGIC {
             return self.h.block_id();
         }
-        hash(&[
+        let mut seed = hash(&[
             if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC | REHEARSAL_MAGIC | GENESIS_MAGIC) {
                 b"QOIN_WAVE_V4"
             } else {
@@ -508,25 +508,14 @@ impl Block {
             &self.h.timestamp.to_le_bytes(),
             &self.h.compact_target_u64.to_le_bytes(),
             &self.base_root(&self.wave_network()),
-        ])
-    }
-    /// Pick block 0's timestamp so its own wave seed lands on the charter's tone:
-    /// the latest matching second in the five minutes up to the one given. The
-    /// tape layout is unchanged; about one second in nine matches.
-    pub fn tune_genesis(&mut self) -> R<()> {
-        let charter = genesis::active().ok_or("no charter loaded")?;
-        if self.h.magic != GENESIS_MAGIC || self.h.height != 0 || self.salt != EMPTY {
-            return Err("expected the unsealed first block of a charter chain");
-        }
-        let last = self.h.timestamp;
-        for time in (last.saturating_sub(299).max(charter.not_before)..=last).rev() {
-            self.h.timestamp = time;
-            if genesis::carrier(&self.wave_seed()) == charter.tone {
-                return Ok(());
+        ]);
+        // A charter chain's first block plays the charter's tone.
+        if self.h.magic == GENESIS_MAGIC && self.h.height == 0 {
+            if let Some(charter) = genesis::active() {
+                qoin_primitives::tape_b::name_tone(&mut seed, charter.tone_hz());
             }
         }
-        self.h.timestamp = last;
-        Err("no second in this range matches the tone yet; try again shortly")
+        seed
     }
     pub fn seal(&mut self, salt: Hash, digest: Hash) {
         self.salt = salt;
@@ -572,11 +561,14 @@ pub struct State {
     pub next: u64,
     pub parent: Hash,
     pub issued: u64,
-    pub coins: BTreeMap<Hash, Coin>,
+    /// Shared between states, so keeping one per block costs only its changes.
+    pub coins: OrdMap<Hash, Coin>,
+    /// Sum of `coins`, so conservation is checked without adding them all up.
+    held: u64,
     pub timestamp: u64,
     pub chainwork: u64,
-    pub names: BTreeMap<String, Hash>,
-    pub lessons: BTreeMap<Hash, Lesson>,
+    pub names: OrdMap<String, Hash>,
+    pub lessons: OrdMap<Hash, Lesson>,
     /// Newest first: recent[0] is the parent. Holds SINE_WINDOW hashes.
     recent: Vec<Hash>,
     first_time: u64,
@@ -616,11 +608,12 @@ impl State {
             next: 0,
             parent: net,
             issued: 0,
-            coins: BTreeMap::new(),
+            coins: OrdMap::new(),
+            held: 0,
             timestamp: if net == qtst() { 1797465600 } else { 0 },
             chainwork: 0,
-            names: BTreeMap::new(),
-            lessons: BTreeMap::new(),
+            names: OrdMap::new(),
+            lessons: OrdMap::new(),
             recent: {
                 let mut r = vec![EMPTY; SINE_WINDOW];
                 r[0] = net;
@@ -755,6 +748,16 @@ impl State {
         }
         Ok(())
     }
+    /// A charter chain's first block can't be earlier than its charter says.
+    fn check_start(&self, time: u64) -> R<()> {
+        if self.next == 0 && genesis_network(self.net) {
+            let charter = genesis::active().ok_or("no charter loaded")?;
+            if time < charter.not_before {
+                return Err("genesis is earlier than its charter allows");
+            }
+        }
+        Ok(())
+    }
     pub fn template(&self, miner: Hash, tx: Option<Payment>, timestamp: u64) -> R<Block> {
         self.template_with(miner, tx, None, timestamp)
     }
@@ -776,6 +779,7 @@ impl State {
         if monetary_network(self.net) && self.next == 0 && tx.is_some() {
             return Err("genesis transaction");
         }
+        self.check_start(timestamp)?;
         let payout = self
             .subsidy()
             .checked_add(tx.as_ref().map_or(0, |t| t.fee))
@@ -821,6 +825,7 @@ impl State {
         {
             return Err("invalid output");
         }
+        self.held = self.held.checked_add(value).ok_or("supply conservation")?;
         Ok(())
     }
     fn subsidy(&self) -> u64 {
@@ -831,6 +836,18 @@ impl State {
         }
     }
     fn transition(&self, b: &Block) -> R<Self> {
+        let next = self.replay(b)?;
+        // The root covers the first half of the tape, so this renders it. Last,
+        // because it is the slow part.
+        if b.h.tx_merkle_root != b.root(&self.net) {
+            return Err("header or Merkle mismatch");
+        }
+        Ok(next)
+    }
+    /// Apply a block this node has already verified in full: every ledger rule,
+    /// but not the proof of work or the tape again. The caller must know these
+    /// are the exact bytes `verify` accepted. For anything else use `verify`.
+    pub fn replay(&self, b: &Block) -> R<Self> {
         let h = &b.h;
         if b.tx.is_some() && b.recovery.is_some() {
             return Err("a block carries one payment or one recovery record");
@@ -856,19 +873,10 @@ impl State {
             || h.active_suite_flags != ML
             || h.timestamp < self.timestamp
             || h.compact_target_u64 != self.bits()?
-            || h.tx_merkle_root != b.root(&self.net)
         {
             return Err("header or Merkle mismatch");
         }
-        if self.next == 0 && genesis_network(self.net) {
-            let charter = genesis::active().ok_or("no charter loaded")?;
-            if h.timestamp < charter.not_before {
-                return Err("genesis is earlier than its charter allows");
-            }
-            if genesis::carrier(&b.wave_seed()) != charter.tone {
-                return Err("genesis is not on its charter's tone");
-            }
-        }
+        self.check_start(h.timestamp)?;
         let mut next = self.clone();
         if let Some(r) = &b.recovery {
             self.check_recovery(r)?;
@@ -895,6 +903,7 @@ impl State {
                     .coins
                     .remove(&t.input)
                     .ok_or("missing or spent input")?;
+                next.held = next.held.checked_sub(coin.value).ok_or("supply conservation")?;
                 if self.next < coin.unlock {
                     return Err("immature");
                 }
@@ -961,14 +970,8 @@ impl State {
                 .filter(|v| *v <= MAX_SUPPLY_ATOMS)
         }
         .ok_or("supply")?;
-        if next
-            .coins
-            .values()
-            .map(|c| c.value)
-            .chain([next.training, next.audit])
-            .try_fold(0u64, u64::checked_add)
-            != Some(next.issued)
-        {
+        // Coins people hold, plus what the chain holds for training and audits.
+        if [next.training, next.audit].into_iter().try_fold(next.held, u64::checked_add) != Some(next.issued) {
             return Err("supply conservation");
         }
         next.closed = fair_network(self.net).then_some(self.open_job()?);
@@ -1686,7 +1689,7 @@ mod genesis_tests {
         let mut locks: Vec<_> = keys.iter().map(id).collect();
         locks.sort_unstable();
         let start = 1_798_761_600u64;
-        let mut text = format!("{}\nname=unit\ntone=528\nnot-before={start}\ninvite-threshold=2\n", genesis::FIRST_LINE);
+        let mut text = format!("{}\nname=unit\ntone=432\nnot-before={start}\ninvite-threshold=2\n", genesis::FIRST_LINE);
         for k in &locks {
             text += &format!("invite-key={}\n", hex::encode(k));
         }
@@ -1696,7 +1699,7 @@ mod genesis_tests {
             text += &format!("payout-key={}\n", hex::encode(id(sk)));
         }
         let charter = genesis::activate(text.as_bytes()).unwrap();
-        assert!(genesis::activate(text.replace("528", "639").as_bytes()).is_err());
+        assert!(genesis::activate(text.replace("432", "639").as_bytes()).is_err());
         let net = charter.network;
         assert!(fair_network(net) && phased(net) && sine_network(net) && net != rehearsal_id());
 
@@ -1707,38 +1710,34 @@ mod genesis_tests {
             b.set_tone(4).unwrap();
             b
         };
-        // Tuning moves only the timestamp, and the tape itself plays 528 Hz.
-        let mut b0 = template(start + 299);
-        let before = b0.clone();
-        b0.tune_genesis().unwrap();
-        assert!((start..=start + 299).contains(&b0.h.timestamp));
-        assert_eq!(derive_params(&b0.wave_seed()).f_l_nhz, 528_000_000_000);
-        let mut same = b0.clone();
-        same.h.timestamp = before.h.timestamp;
-        assert_eq!(same.bytes(), before.bytes());
-        // It never goes below the charter's start time.
-        assert!(template(start - 1).tune_genesis().is_err());
+        // Whatever the block holds, its tape plays the charter's 432 Hz.
+        for time in start..start + 20 {
+            assert_eq!(derive_params(&template(time).wave_seed()).f_l_nhz, 432_000_000_000);
+        }
+        assert_ne!(template(start).wave_seed(), template(start + 1).wave_seed());
+        assert_eq!(s0.template([1; 32], None, start - 1).err(), Some("genesis is earlier than its charter allows"));
+        let mut b0 = template(start);
         seal(&mut b0, &mut worker);
-        assert!(b0.tune_genesis().is_err());
         let b0 = Block::parse(&b0.bytes()).unwrap();
         assert_eq!((b0.h.magic, b0.h.prev_block_id), (GENESIS_MAGIC, net));
         let s1 = s0.verify(&b0, &mut worker).unwrap();
         assert_eq!(s1.issued, 1_337_013_370);
         assert_eq!((s1.training, s1.audit), (133_701_337, 66_850_668));
-        // Fully mined, but on another tone or too early: refused.
-        let mut off = template(start + 299);
-        while genesis::carrier(&off.wave_seed()) == charter.tone {
-            off.h.timestamp += 1;
-        }
-        seal(&mut off, &mut worker);
-        assert_eq!(s0.verify(&off, &mut worker).err(), Some("genesis is not on its charter's tone"));
-        let mut early = template(start - 1);
-        while genesis::carrier(&early.wave_seed()) != charter.tone {
-            early.h.timestamp -= 1;
-        }
+        assert!(s0.replay(&b0).unwrap() == s1);
+        // Fully mined, but too early or sealed over another tone: refused.
+        let mut early = template(start);
+        early.h.timestamp = start - 1;
         seal(&mut early, &mut worker);
         assert_eq!(s0.verify(&early, &mut worker).err(), Some("genesis is earlier than its charter allows"));
-        // No other network takes it, and later blocks may sound any tone.
+        let mut off = template(start);
+        let mut seed = off.wave_seed();
+        qoin_primitives::tape_b::name_tone(&mut seed, 528);
+        off.seal([3; 32], WaveHalf::full(seed, false));
+        while !worker.valid(&off.h, &net).unwrap() {
+            off.h.nonce += 1;
+        }
+        assert_eq!(s0.verify(&off, &mut worker).err(), Some("header or Merkle mismatch"));
+        // No other network takes it, and later blocks keep to the nine.
         for other in [rehearsal_id(), om_id(), mainnet_id()] {
             assert!(State::new(other).verify(&b0, &mut worker).is_err());
         }
@@ -1769,9 +1768,8 @@ mod genesis_tests {
         assert!(after(mainnet_id(), 120, 345) < high);
         let mut b1 = s1.template([1; 32], None, b0.h.timestamp + 300).unwrap();
         b1.set_tone(4).unwrap();
-        while genesis::carrier(&b1.wave_seed()) == charter.tone {
-            b1.h.timestamp += 1;
-        }
+        let later = derive_params(&b1.wave_seed()).f_l_nhz / 1_000_000_000;
+        assert!(SOLFEGGIO.contains(&(later as u16)));
         seal(&mut b1, &mut worker);
         s1.verify(&b1, &mut worker).unwrap();
 

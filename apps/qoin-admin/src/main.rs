@@ -19,8 +19,6 @@ use std::{
 };
 
 const PAGE: &str = include_str!("admin.html");
-/// Same bound the node and IceLynx use for a development run.
-const LIMIT: u64 = 512;
 const MAX_RECENT: u64 = 50;
 const MIN_TOKEN: usize = 24;
 
@@ -289,16 +287,17 @@ pub fn sync(node: &str, peer: &str) -> R<String> {
             relation(&ours, &theirs)
         ));
     }
-    if theirs.height > LIMIT {
-        return Err("peer outside the bounded run".into());
-    }
+    let start = qoin_p2p::fork_height(ours.height.min(theirs.height), |n| {
+        let get = format!("get {n}");
+        Ok(rpc(peer, &get)? == rpc(node, &get)?)
+    })?;
     let mut added = 0;
-    for n in 0..theirs.height {
+    for n in start..theirs.height {
         let block = rpc(peer, &format!("get {n}"))?;
         if block.len() > 2 * 5551 || !block.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("bad block from peer at height {n}"));
         }
-        match rpc(node, &format!("submit {block}")) {
+        match rpc(node, &format!("follow {block}")) {
             Ok(_) => added += 1,
             Err(e) if e == "duplicate block" => {}
             Err(e) => return Err(format!("height {n}: {e}")),

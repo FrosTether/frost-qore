@@ -8,9 +8,9 @@ The genesis is block 0. Its WAV is the five-minute tape every node rebuilds from
 
 ## Setting the tone
 
-The tape layout already puts every block on one of nine carriers: `wave seed mod 9` picks 174, 285, 396, 417, 528, 639, 741, 852 or 963 Hz. That layout is part of the rules and is unchanged here.
+Every ordinary block lands on one of nine carriers: `wave seed mod 9` picks 174, 285, 396, 417, 528, 639, 741, 852 or 963 Hz. That is unchanged.
 
-The seed includes the block's timestamp. For block 0 the node takes the latest second, within the five minutes of the round, whose seed lands on the chosen tone. About one second in nine does. On a charter chain a genesis on any other tone is refused. Later blocks land wherever their own seed puts them.
+Block 0 of a charter chain plays the tone its charter names instead: any of those nine, or 432 Hz, which is not a solfeggio tone. The first eight bytes of its wave seed are the name itself, such as `TONE0432`, and the other 24 come from the block as usual. Everything that renders or checks a tape reads the seed, so nothing else has to know. The block commits to that tape, so a genesis sealed over any other tone is refused.
 
 ## The charter
 
@@ -19,7 +19,7 @@ A small public text file, in exactly this form:
 ```
 QOIN TEST GENESIS CHARTER 1
 name=my-test
-tone=528
+tone=432
 not-before=1798761600
 invite-threshold=2
 invite-key=<address of an invite wallet>
@@ -34,7 +34,7 @@ Its hash is the network id, and block 0 names the network id as its parent. So t
 After the invite keys a charter may name exactly three payout keys, sorted, as `payout-key=<address>` lines. Two of them can pay out the coins held for [AI training and audits](FAIR-LAUNCH.md#the-held-15). With none, those coins are held for good. Say publicly who holds the keys. Anyone holding two of the three controls 15% of all new coins, so give them to three different people if no one should pay out alone.
 
 ```bash
-bin/qoin-genesis charter charter.txt my-test 528 $(date +%s) 0 --payout KEY1 KEY2 KEY3
+bin/qoin-genesis charter charter.txt my-test 432 $(date +%s) 0 --payout KEY1 KEY2 KEY3
 bin/qoinlocker approve-payout PORT WALLET training ADDRESS ATOMS approval.tx
 bin/frostweaver PORT MINER 1 approval.tx     # one approval per block, within three blocks of signing
 ```
@@ -59,7 +59,7 @@ Naming invite keys is a promise to everyone who joins the open chain. Say at lau
 
 ```bash
 cargo build --release --locked
-python3 scripts/test-genesis.py out 528     # everything below, with throwaway keys, about 21 minutes
+python3 scripts/test-genesis.py out 432     # everything below, with throwaway keys, about 21 minutes
 ```
 
 By hand, with throwaway wallets:
@@ -67,10 +67,10 @@ By hand, with throwaway wallets:
 ```bash
 bin=target/release
 $bin/qoinlocker new miner.qme       # repeat for invite1.qme, invite2.qme, invite3.qme
-$bin/qoin-genesis charter charter.txt my-test 528 $(date +%s) 2 INVITE1 INVITE2 INVITE3
+$bin/qoin-genesis charter charter.txt my-test 432 $(date +%s) 2 INVITE1 INVITE2 INVITE3
 export QOIN_CHARTER=$PWD/charter.txt
 $bin/qoin-node data 35551 GENESIS-TEST &
-QOIN_TONE=528 $bin/frostweaver 35551 MINER_ADDRESS 1       # five minutes
+QOIN_TONE=528 $bin/frostweaver 35551 MINER_ADDRESS 1       # five minutes; the miner's own tone, one of the nine
 python3 scripts/genesis-wav.py 35551 charter.txt genesis.wav
 ```
 
@@ -84,7 +84,8 @@ It can't be undone or edited, so all of this comes first. The [fair launch check
 
 - [ ] The rules are final. Any later rule change is a fork.
 - [ ] A separate network for the real chain, with its own magic and first line, its charter in the source and its block 0 pinned, so nodes accept only that genesis.
-- [ ] The 512-block limit on nodes is gone. At five minutes a block, a chain stops after about 43 hours.
+- [x] Nodes no longer stop at 512 blocks. See [long chains](PROTOCOL.md#long-chains).
+- [ ] A node has run for weeks on a real server with a real chain. So far a 530-block chain has been tested, on one machine.
 - [ ] Peer discovery, encrypted node connections and rate limits.
 - [ ] Independent security review, a public test run of at least 7 days, launch time announced at least 14 days ahead, and legal advice.
 - [ ] The wallet that gets the first block's reward has been restored from its backup once.

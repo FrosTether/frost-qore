@@ -21,9 +21,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let net = parse_hash(fields[1])?;
     let count = fields[2].parse::<u64>()?;
-    if count > 512 {
-        return Err("outside development limit".into());
-    }
     if matches!(fields[0], "OM-SHARED" | "OM-REHEARSAL" | "GENESIS-TEST") {
         return shared(port, &a, &fields, net, count);
     }
