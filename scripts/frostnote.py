@@ -109,9 +109,9 @@ def read_exact(sock, count):
     return bytes(data)
 
 
-def rpc(port, command):
+def rpc(port, command, timeout=3):
     payload = command.encode("ascii")
-    with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
         sock.sendall(b"QDEV" + struct.pack(">I", len(payload)) + payload)
         frame = read_exact(sock, 8)
         size = struct.unpack_from(">I", frame, 4)[0]

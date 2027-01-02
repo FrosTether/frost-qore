@@ -24,7 +24,9 @@ import sys
 import tempfile
 import time
 
-from frostnote import rpc
+from functools import partial
+
+import frostnote
 
 BIN = Path(os.environ.get("QOIN_BIN", "target/release")).resolve()
 REFUSALS = {
@@ -44,6 +46,10 @@ REFUSALS = {
     "overspend": "overspend",
     "double-spend": "missing or spent input",
 }
+
+
+# A node's first block sets up RandomX, which takes a small computer several seconds.
+rpc = partial(frostnote.rpc, timeout=60)
 
 
 def node(store, network, **env):
