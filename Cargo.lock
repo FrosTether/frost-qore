@@ -1004,6 +1004,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "frostwavez"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "fips204",
+ "hex",
+ "qoin-crypto",
+ "qoin-pow",
+ "qoin-primitives",
+ "serde_json",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "frostweaver"
 version = "0.2.0-alpha.1"
 dependencies = [

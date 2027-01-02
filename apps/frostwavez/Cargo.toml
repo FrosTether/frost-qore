@@ -1,0 +1,17 @@
+[package]
+name = "frostwavez"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+description = "Frostwavez practice rounds: zodiac dodecahedron, two tapes, a committed random number and rotating keys (zero value)"
+
+[dependencies]
+qoin-primitives = { path = "../../crates/qoin-primitives" }
+qoin-crypto = { path = "../../crates/qoin-crypto" }
+qoin-pow = { path = "../../crates/qoin-pow" }
+fips204 = "=0.5.1"
+sha2 = "0.10"
+hex.workspace = true
+zeroize.workspace = true
+serde_json = "1"
