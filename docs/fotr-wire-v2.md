@@ -1,6 +1,6 @@
-# fOTR wire v2 — candidate profile boundary, revision 1
+# fOTR wire v2 — candidate profile boundary, revision 2
 
-**Status:** backwards-compatible identification and rejection groundwork. Not a unified session implementation, authenticated negotiation, new cryptographic protocol, production activation, or post-quantum audit.
+**Status:** Rust and Java now speak the same FOT2 session ([section 4](#4-the-shared-fot2-session)). It is not yet used by any chat screen. The rest is identification and rejection groundwork. Not an authenticated negotiation, new cryptographic protocol, production activation, or post-quantum audit.
 
 This audit identifies the actual code at these source baselines:
 
@@ -17,6 +17,7 @@ All values below are exact octets. The profile identifier strings are stable lab
 | Profile candidate | Prefix (hex) | Explicitly selected native consumer | Meaning |
 |---|---|---|---|
 | `fotr2-session` | `46 4f 54 32` | Rust `qoin_fotr` byte-stream reader | FOT2 frame over TCP/another bounded stream |
+| `fotr2-session-768` | `46 4f 54 37` | Rust `qoin_fotr::mlkem768`, Java `Fot2` | The same session with ML-KEM-768 |
 | `frozen-lsg1` | `4c 53 47 31` | FroZSine libsignal reader | LSG1 offer/response/message; also used for private session snapshots |
 | `frozen-ice1` | `49 43 45 01 01` | FroZSine `Ice.parse` with caller-specified carrier flag | Length-delimited ICE envelope; inner data needs authentication |
 | `fotr1-key-container` | `46 4f 54 52 01 01 01` | FrostAIGPT `unlockKey`, after sound-key decode | Passphrase-locked, classical P-256 PKCS#8 key packet |
@@ -98,10 +99,30 @@ npm test
 
 The protocol vector consumer launches separately from APK-emulator classes and does not require any Android signer or device identity.
 
-## 4. Future compatible profile (not implemented)
+## 4. The shared FOT2 session
 
-Do not reinterpret an old identifier as a new algorithm suite. A new profile needs its own version, authenticated transcript binding of suite/role/identity/transport context, downgrade resistance, explicit unsupported-version behavior, official primitive vectors and independent review. Start with an established audited implementation rather than recoding a double ratchet to match legacy bytes.
+One session protocol, two suites. Everything in [Rust FOT2](#rust-fot2) above applies to both.
 
-Before Android can talk to a Rust session endpoint, select the exact shared, reviewed protocol implementation and generate cross-language vectors with matching key derivation, handshake confirmations, replay protection, session state, and framing. An intentional migration plan must preserve existing identity recovery and explicitly renew sessions; never silently fallback to classical or plaintext. Time-based rekey, authenticated teardown, 24-hour expiry across restart/clock rollback and out-of-order behavior are release gates, not claims. Separate fingerprint/reference exchange from full public key transport; authenticated bit-exact PCM or FLAC should be tested independently. Lossy audio/FEC remains experimental until real transcoding and authentication checks are measured.
+| | FOT2 | FOT7 |
+|---|---|---|
+| First 4 bytes | `46 4f 54 32` | `46 4f 54 37` |
+| Key exchange | ML-KEM-1024 + X25519 | ML-KEM-768 + X25519 |
+| Domain prefix | `FOTR2/` | `FOTR2-768/` |
+| Used for | node to node | phone to node, where the spec asks for ML-KEM-768 |
 
-There is no change to existing QOIN consensus or identities from this work, and no claim of network interoperation between today's FOT2, LSG1 and FOTR1 cryptographic stacks.
+- **No negotiation.** The key a client already holds for the server belongs to one suite, and that fixes the suite. Keys, fingerprints and frames of one never work in the other, so nobody in the middle can talk two sides down.
+- **Code.** Rust: `crates/qoin-fotr/src/suite.rs`, built once per suite. Java: `crypto/Fot2.java` in FrozenOpus, on BouncyCastle 1.80.
+- **Vectors.** `test-vectors/fot2-session.json` is the same file in both repositories. It was made by a third, separate implementation in Python, and covers key derivation, fingerprints, frames and padding for both suites.
+- **Live test.** `tools/fot2-jvm.sh` in FrozenOpus also runs Java against this repository's `fot2-peer` example, each side as client and as server.
+
+### Not done
+
+These are in the [merge specification](wownero-frozenopus-spec.md) but not in the session yet:
+
+- Rekeying on a timer (15 minutes by default, 24 hours at most). Keys change whenever the conversation changes direction, never by the clock.
+- An authenticated `.destroy` that makes the other side erase the conversation.
+- Keeping a session across an app restart.
+- Use by the FrozenOpus chat screens, which still use libsignal (LSG1).
+- Review by an outside cryptographer. This is a custom ratchet, and should stay marked experimental until one has looked at it.
+
+There is no change to QOIN consensus or to existing identities.

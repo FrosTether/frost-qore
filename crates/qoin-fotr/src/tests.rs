@@ -1,4 +1,5 @@
 use super::*;
+use crate::identify_wire_profile;
 use std::os::unix::net::UnixStream;
 use std::thread;
 
@@ -132,7 +133,8 @@ fn shared_profile_and_strict_standalone_frame_vectors() {
         // so additional bytes intentionally do not pass this vector.
         let result = frame_read(&mut cursor);
         let exact = result.is_ok() && cursor.position() as usize == data.len();
-        assert_eq!(exact, cols[2] == "ok", "{}", cols[0]);
+        // The shared file holds FOT2 frames; the other suite must refuse them all.
+        assert_eq!(exact, cols[2] == "ok" && MAGIC == b"FOT2", "{}", cols[0]);
         tested += 1;
     }
     assert_eq!(tested, 33);
@@ -169,4 +171,34 @@ fn max_plaintext_with_full_ratchet_and_reveal_overhead_fits() {
     frame_write(&mut bytes, &f).unwrap();
     let decoded = frame_read(&bytes[..]).unwrap();
     assert_eq!(s.open(&decoded).unwrap(), body);
+}
+
+/// Bytes the Java side must reproduce: test-vectors/fot2-session.json.
+#[test]
+fn shared_session_vectors() {
+    let file = include_str!("../../../test-vectors/fot2-session.json");
+    let suite = if MAGIC == b"FOT2" { "mlkem1024" } else { "mlkem768" };
+    let text = |key: &str| -> String {
+        let at = file.find(&format!("\"{suite}.{key}\": \"")).unwrap_or_else(|| panic!("{suite}.{key}"));
+        file[at..].split('"').nth(3).unwrap().to_owned()
+    };
+    let fixed = |mut s: Session, root: &Key, client: bool| {
+        s = Session::new(root, client, s.mine, s.peer_ek, s.peer_x, None);
+        s
+    };
+    let root: Key = Zeroizing::new([7; 32]);
+    let (c, s, _, _, _) = pair(false);
+    let (mut c, mut s) = (fixed(c, &root, true), fixed(s, &root, false));
+    assert_eq!(hex::encode(&kdf("label", &[b"a", b"", b"bc"])[..]), text("kdf"));
+    let id = PublicId { ek: [3; EK], x: [9; 32] };
+    assert_eq!(id.fingerprint(), text("fingerprint"));
+    for (key, plain) in [("client0", &b"hello"[..]), ("client1", b""), ("client2", &[0xab; 300])] {
+        let f = c.seal(plain).unwrap();
+        assert_eq!(hex::encode(kdf("frame", &[&f])[..].as_ref() as &[u8]), text(key));
+        assert_eq!(s.open(&f).unwrap(), plain);
+    }
+    // No reveal yet in the server's first frame either way round: a fresh pair.
+    let (_, s2, _, _, _) = pair(false);
+    let f = fixed(s2, &root, false).seal(b"hello").unwrap();
+    assert_eq!(hex::encode(&f), text("server0"));
 }
