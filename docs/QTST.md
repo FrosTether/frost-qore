@@ -20,7 +20,7 @@ IceLynx displays the accepted block and exports the exact deterministic WAV. On 
 
 ## Timing and limits
 
-Every noninitial header must follow its parent by at least 300 seconds. No future timestamp is accepted. ASERT still uses 300 s nominal spacing. Each validated block receives a persistent local timestamp shared between both loopback nodes. A child must satisfy the delay from the parent receipt. This depends on trusted local storage, the operating system and its clocks. Local RPC is unauthenticated. Use one trusted user only. QTST v5 is not a public consensus protocol.
+Every noninitial header must follow its parent by at least 300 seconds. No future timestamp is accepted. ASERT still uses 300 s nominal spacing. Each node records in its own store when it admitted a block. Its own mining round must wait 300 seconds from the time recorded for the parent. A block from elsewhere is judged by its bytes and by its header time, which must not be ahead of this node's clock; nodes share no files. So the local wait is a rule a modified node can skip, and the header spacing and proof of work are what every node checks. Local RPC is unauthenticated. Use one trusted user only. QTST v5 is not a public consensus protocol.
 
 ## Rules
  

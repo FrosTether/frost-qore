@@ -58,7 +58,7 @@ def wait(what, seconds, check):
 
 def main():
     keep = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
-    hz = sys.argv[2] if len(sys.argv) > 2 else "432"
+    hz = sys.argv[2] if len(sys.argv) > 2 else "528"
     with tempfile.TemporaryDirectory() as tmp:
         tmp, procs = Path(tmp), []
         try:
@@ -67,9 +67,12 @@ def main():
             payers = [run("qoinlocker", "new", tmp / f"payout{i}.qme") for i in range(3)]
             trainer = run("qoinlocker", "new", tmp / "trainer.qme")
             charter = tmp / "charter.txt"
-            net = run("qoin-genesis", "charter", charter, "throwaway-test", hz, int(time.time()), 2, *keys, "--payout", *payers).split()[0][8:]
+            imprint = run("qoin-genesis", "imprint", "tone", 528, tmp / "imprint").removeprefix("imprint=")
+            assert run("qoin-genesis", "check-imprint", imprint, tmp / "imprint") == "tone 528Hz"
+            assert "quaron" in run("qoin-genesis", "imprint", "tone", 432, tmp / "no", fail=True)
+            net = run("qoin-genesis", "charter", charter, "throwaway-test", hz, int(time.time()), imprint, 2, *keys, "--payout", *payers).split()[0][8:]
             other = tmp / "other.txt"
-            run("qoin-genesis", "charter", other, "throwaway-test", hz, int(time.time()), 1, *keys)
+            run("qoin-genesis", "charter", other, "throwaway-test", hz, int(time.time()), imprint, 1, *keys)
             assert gw.network(charter.read_bytes()).hex() == net
             env = dict(QOIN_CHARTER=str(charter), QOIN_TONE="528")
             public = free_port()
@@ -123,7 +126,7 @@ def main():
             a, port = node(tmp / "A", charter, QOIN_PUBLIC_ADDR=f"127.0.0.1:{public}")
             procs.append(a)
             assert rpc(port, "status") == before and rpc(port, "get 0") == block0
-            assert len((tmp / "A/GENESIS-TEST" / net / "verified-1").read_text().split("\n")) == 3
+            assert (tmp / "A/GENESIS-TEST" / net / "chain.redb").is_file()
 
             # A later invite-only fork: two of the three genesis keys let someone in.
             fork = run("qoin-genesis", "fork", charter, 2, before.split()[3])

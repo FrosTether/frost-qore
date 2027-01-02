@@ -11,3 +11,4 @@ qoin-consensus = {path="../../crates/qoin-consensus"}
 qoin-primitives = {path="../../crates/qoin-primitives"}
 qoin-pow = {path="../../crates/qoin-pow"}
 qoin-p2p = {path="../../crates/qoin-p2p"}
+redb = "=2.6.3"

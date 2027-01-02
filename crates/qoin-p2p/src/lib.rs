@@ -97,6 +97,40 @@ pub fn rpc(target: impl Target, cmd: &str) -> std::result::Result<String, String
         None => Ok(r),
     }
 }
+pub use qoin_fotr::{accept, Identity, Session};
+
+/// One peer for a run of requests. A sealed peer keeps its channel open, so
+/// catching up costs one handshake instead of one for every block.
+pub enum Link {
+    Plain(String),
+    Sealed(TcpStream, Box<Session>),
+}
+impl Link {
+    /// `me` proves our own key to a sealed peer that only accepts keys it knows.
+    pub fn open(target: &str, me: Option<&Identity>) -> std::result::Result<Self, String> {
+        let Some((_, pin)) = target.fotr() else {
+            target.addr().map_err(|e| e.to_string())?;
+            return Ok(Self::Plain(target.to_owned()));
+        };
+        let s = TcpStream::connect_timeout(&target.addr().map_err(|e| e.to_string())?, Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        setup(&s).map_err(|e| e.to_string())?;
+        let (s, session) = qoin_fotr::connect(s, &pin, me).map_err(str::to_owned)?;
+        Ok(Self::Sealed(s, Box::new(session)))
+    }
+    pub fn ask(&mut self, cmd: &str) -> std::result::Result<String, String> {
+        let r = match self {
+            Self::Plain(target) => return rpc(target.as_str(), cmd),
+            Self::Sealed(s, session) => {
+                session.send(&mut *s, cmd.as_bytes()).map_err(str::to_owned)?;
+                String::from_utf8(session.recv(&mut *s).map_err(str::to_owned)?).map_err(|_| "reply is not text".to_owned())?
+            }
+        };
+        match r.strip_prefix("ERR ") {
+            Some(e) => Err(e.to_owned()),
+            None => Ok(r),
+        }
+    }
+}
 /// Height of the first block where two chains differ, given the shorter one's
 /// length. Each block names its parent, so equal blocks have equal histories
 /// and halving finds it in a few requests.

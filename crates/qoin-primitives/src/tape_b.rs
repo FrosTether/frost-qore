@@ -28,10 +28,11 @@ pub fn phase_increment_48k(f_nhz: u64) -> u32 {
     (num / 48_000_000_000_000u128) as u32
 }
 
-/// Tones a genesis charter may name: the nine solfeggio tones and 432 Hz.
-pub const CHARTER_HZ: [u64; 10] = [174, 285, 396, 417, 432, 528, 639, 741, 852, 963];
+/// Tones a genesis charter may name: the nine solfeggio tones and no other.
+/// A block that plays anything else is a quaron block and is refused.
+pub const CHARTER_HZ: [u64; 9] = SOLFEGGIO_HZ;
 
-/// Eight bytes that name a carrier outright, such as `TONE0432`.
+/// Eight bytes that name a carrier outright, such as `TONE0528`.
 fn tone_mark(hz: u64) -> [u8; 8] {
     format!("TONE{hz:04}").into_bytes().try_into().expect("four-digit tone")
 }

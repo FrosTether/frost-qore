@@ -38,7 +38,7 @@ def seed_for(b):
 
 def carrier(seed):
     """The tone in Hz: one the seed names (a genesis charter's), or one of the nine."""
-    for hz in sorted(CARRIERS + (432,)):
+    for hz in CARRIERS:
         if seed[:8] == b"TONE%04d" % hz:
             return hz
     return CARRIERS[int.from_bytes(seed[:8], "little") % 9]

@@ -10,7 +10,6 @@ mkdir -p "$dir"
 exec 9>>"$dir/.session.lock"
 flock -n 9 || { echo 'Data directory already in use'; exit 1; }
 if [[ "$mode" == QTST ]]; then
-  export QTST_RECEIPTS="$dir/clock"
   net=$(qoin-node --qtst-id)
   if [[ -f "$dir/network" && "$(cat "$dir/network")" != "$net" ]]; then
     echo "Wrong data directory for QTST"; exit 1

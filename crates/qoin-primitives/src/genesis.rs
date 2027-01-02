@@ -4,12 +4,12 @@
 //! block 0 names as its parent, so the first block, its WAV and every later
 //! signature commit to every byte of it. A process loads at most one charter.
 //! Zero value only: a chain with value needs its own reviewed network.
-use crate::{hash, tape_b::CHARTER_HZ, Hash};
+use crate::{hash, imprint, tape_b::CHARTER_HZ, Hash};
 use std::sync::OnceLock;
 
-pub const FIRST_LINE: &str = "QOIN TEST GENESIS CHARTER 1";
+pub const FIRST_LINE: &str = "QOIN TEST GENESIS CHARTER 2";
 /// The rules a charter chain runs. Change this label with any rule change.
-const RULES: &[u8] = b"fair-launch-v6/split-65-20-10-5/payout-2-of-3/sine-window-288/frostsync40/genesis-tone-2/min-300-aim-330-half-3600/cap-33000000/recover-slh192";
+const RULES: &[u8] = b"fair-launch-v6/split-65-20-10-5/payout-2-of-3/sine-window-288/frostsync40/nine-tones-3/min-300-aim-330-half-3600/cap-33000000/recover-slh192";
 pub const MAX_BYTES: usize = 2048;
 pub const MAX_INVITE_KEYS: usize = 9;
 /// A charter names this many payout keys, or none.
@@ -25,6 +25,9 @@ pub struct Charter {
     pub tone: u64,
     /// Earliest timestamp of block 0, in Unix seconds.
     pub not_before: u64,
+    /// What the founder imprinted on block 0: a tone they chose or a bioscan.
+    /// Nobody can tell which from this commitment (imprint.rs).
+    pub imprint: Hash,
     /// Signatures an invite needs. Zero means no invite authority was named.
     pub invite_threshold: u8,
     /// Locks (addresses) of the ML-DSA-87 invite keys, ascending.
@@ -60,21 +63,21 @@ impl Charter {
         }
         let tone = field("tone")?;
         let tone = CHARTER_HZ.into_iter().find(|hz| hz.to_string() == tone)
-            .ok_or("charter tone must be 432 or one of the nine solfeggio tones, in Hz")?;
+            .ok_or("quaron tone: a charter must name one of the nine solfeggio tones, in Hz")?;
         let not_before = number(field("not-before")?)?;
+        if field("dedication")? != imprint::LOVE_ALWAYS {
+            return Err("charter dedication is not the Love Always recording");
+        }
+        let imprint = key(field("imprint")?)?;
         let invite_threshold = u8::try_from(number(field("invite-threshold")?)?).map_err(|_| "invite threshold")?;
         let (mut invite_keys, mut payout_keys) = (Vec::new(), Vec::new());
         for line in lines {
-            let (key, keys) = match line.split_once('=') {
+            let (raw, keys) = match line.split_once('=') {
                 Some(("invite-key", k)) if payout_keys.is_empty() => (k, &mut invite_keys),
                 Some(("payout-key", k)) => (k, &mut payout_keys),
                 _ => return Err("unknown or misplaced charter line"),
             };
-            let raw: Hash = hex::decode(key).ok().and_then(|k| k.try_into().ok()).ok_or("charter key: 64 hex characters")?;
-            if hex::encode(raw) != key || raw == [0; 32] {
-                return Err("charter key: 64 lowercase hex characters");
-            }
-            keys.push(raw);
+            keys.push(key(raw)?);
         }
         if invite_keys.len() > MAX_INVITE_KEYS || invite_keys.windows(2).any(|w| w[0] >= w[1]) {
             return Err("invite keys must be unique, sorted and at most nine");
@@ -90,6 +93,7 @@ impl Charter {
             name,
             tone,
             not_before,
+            imprint,
             invite_threshold,
             invite_keys,
             payout_keys,
@@ -100,6 +104,14 @@ impl Charter {
     }
 }
 
+/// Nonzero, in the one accepted spelling.
+fn key(s: &str) -> Result<Hash, &'static str> {
+    let raw: Hash = hex::decode(s).ok().and_then(|k| k.try_into().ok()).ok_or("charter key: 64 hex characters")?;
+    if hex::encode(raw) != s || raw == [0; 32] {
+        return Err("charter key: 64 lowercase hex characters");
+    }
+    Ok(raw)
+}
 fn number(s: &str) -> Result<u64, &'static str> {
     s.parse::<u64>().ok().filter(|n| n.to_string() == s).ok_or("charter number")
 }
@@ -125,7 +137,7 @@ pub fn network() -> Option<Hash> {
 mod tests {
     use super::*;
     fn text(tone: &str, threshold: &str, keys: &[u8]) -> String {
-        let mut s = format!("{FIRST_LINE}\nname=unit\ntone={tone}\nnot-before=1700000000\ninvite-threshold={threshold}\n");
+        let mut s = format!("{FIRST_LINE}\nname=unit\ntone={tone}\nnot-before=1700000000\ndedication={}\nimprint={}\ninvite-threshold={threshold}\n", imprint::LOVE_ALWAYS, "07".repeat(32));
         for k in keys {
             s += &format!("invite-key={}\n", hex::encode([*k; 32]));
         }
@@ -137,7 +149,7 @@ mod tests {
         let c = Charter::parse(good.as_bytes()).unwrap();
         assert_eq!((c.tone, c.tone_hz(), c.invite_threshold, c.invite_keys.len()), (528, 528, 2, 3));
         assert!(Charter::parse(text("963", "0", &[]).as_bytes()).is_ok());
-        assert_eq!(Charter::parse(text("432", "0", &[]).as_bytes()).unwrap().tone_hz(), 432);
+        assert!(Charter::parse(text("432", "0", &[]).as_bytes()).unwrap_err().starts_with("quaron"));
         let ids: std::collections::BTreeSet<_> = [
             good.clone(),
             text("417", "2", &[1, 2, 3]),
@@ -145,8 +157,9 @@ mod tests {
             text("528", "2", &[1, 2, 4]),
             good.replace("unit", "unit2"),
             good.replace("1700000000", "1700000001"),
+            good.replace("0707", "0808"),
         ].iter().map(|t| Charter::parse(t.as_bytes()).unwrap().network).collect();
-        assert_eq!(ids.len(), 6);
+        assert_eq!(ids.len(), 7);
         for bad in [
             text("440", "2", &[1, 2, 3]),
             text("528", "4", &[1, 2, 3]),
@@ -157,6 +170,9 @@ mod tests {
             text("528", "2", &[1, 1, 3]),
             text("528", "1", &[0]),
             text("528", "1", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+            good.replace(&"07".repeat(32), &"00".repeat(32)),
+            good.replace("imprint=", "imprint-none="),
+            good.replace("6214f1", "6214f2"),
             good.trim_end().to_owned(),
             good.clone() + "\n",
             good.replace('\n', "\r\n"),

@@ -581,9 +581,9 @@ pub struct State {
     pub audit: u64,
     pub payouts: payout::Payouts,
     /// Recovery keys that spending or payout keys named (recovery.rs).
-    pub guards: BTreeMap<Hash, Hash>,
+    pub guards: OrdMap<Hash, Hash>,
     /// Locks a recovery key replaced, and the lock that replaced each one.
-    pub replaced: BTreeMap<Hash, Hash>,
+    pub replaced: OrdMap<Hash, Hash>,
     /// Wave seed of the parent block; verifiers prove they rebuilt its sine.
     parent_wave: Hash,
     /// OM-REHEARSAL: the search that ended with the parent block. This block
@@ -624,8 +624,8 @@ impl State {
             training: 0,
             audit: 0,
             payouts: Default::default(),
-            guards: BTreeMap::new(),
-            replaced: BTreeMap::new(),
+            guards: OrdMap::new(),
+            replaced: OrdMap::new(),
             parent_wave: EMPTY,
             closed: None,
         }
@@ -1689,7 +1689,7 @@ mod genesis_tests {
         let mut locks: Vec<_> = keys.iter().map(id).collect();
         locks.sort_unstable();
         let start = 1_798_761_600u64;
-        let mut text = format!("{}\nname=unit\ntone=432\nnot-before={start}\ninvite-threshold=2\n", genesis::FIRST_LINE);
+        let mut text = format!("{}\nname=unit\ntone=528\nnot-before={start}\ndedication={}\nimprint={}\ninvite-threshold=2\n", genesis::FIRST_LINE, qoin_primitives::imprint::LOVE_ALWAYS, "07".repeat(32));
         for k in &locks {
             text += &format!("invite-key={}\n", hex::encode(k));
         }
@@ -1699,7 +1699,7 @@ mod genesis_tests {
             text += &format!("payout-key={}\n", hex::encode(id(sk)));
         }
         let charter = genesis::activate(text.as_bytes()).unwrap();
-        assert!(genesis::activate(text.replace("432", "639").as_bytes()).is_err());
+        assert!(genesis::activate(text.replace("528", "639").as_bytes()).is_err());
         let net = charter.network;
         assert!(fair_network(net) && phased(net) && sine_network(net) && net != rehearsal_id());
 
@@ -1710,9 +1710,9 @@ mod genesis_tests {
             b.set_tone(4).unwrap();
             b
         };
-        // Whatever the block holds, its tape plays the charter's 432 Hz.
+        // Whatever the block holds, its tape plays the charter's 528 Hz.
         for time in start..start + 20 {
-            assert_eq!(derive_params(&template(time).wave_seed()).f_l_nhz, 432_000_000_000);
+            assert_eq!(derive_params(&template(time).wave_seed()).f_l_nhz, 528_000_000_000);
         }
         assert_ne!(template(start).wave_seed(), template(start + 1).wave_seed());
         assert_eq!(s0.template([1; 32], None, start - 1).err(), Some("genesis is earlier than its charter allows"));
@@ -1731,7 +1731,7 @@ mod genesis_tests {
         assert_eq!(s0.verify(&early, &mut worker).err(), Some("genesis is earlier than its charter allows"));
         let mut off = template(start);
         let mut seed = off.wave_seed();
-        qoin_primitives::tape_b::name_tone(&mut seed, 528);
+        qoin_primitives::tape_b::name_tone(&mut seed, 639);
         off.seal([3; 32], WaveHalf::full(seed, false));
         while !worker.valid(&off.h, &net).unwrap() {
             off.h.nonce += 1;

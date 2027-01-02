@@ -110,8 +110,8 @@ def main():
         tmp, procs = Path(tmp), []
         both = pool.map
         charter = tmp / "charter.txt"
-        charter.write_text("QOIN TEST GENESIS CHARTER 1\nname=acceptance\ntone=528\n"
-                           f"not-before={int(time.time()) - 30_000}\ninvite-threshold=0\n")
+        charter.write_text("QOIN TEST GENESIS CHARTER 2\nname=acceptance\ntone=528\n"
+                           f"not-before={int(time.time()) - 30_000}\ndedication=6214f1318d1aa0656cfbf519369f8a6f5331d223b605bbde3e44ad445d1c7e62\nimprint={'07' * 32}\ninvite-threshold=0\n")
         env = dict(QOIN_CHARTER=str(charter))
         public = f"127.0.0.1:{free_port()}"
         try:

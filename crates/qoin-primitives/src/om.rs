@@ -25,9 +25,9 @@ pub fn recipe(index: u64, seed: Hash) -> [u8; 49] {
     raw[..4].copy_from_slice(b"QLC4");
     raw[4..12].copy_from_slice(&index.to_le_bytes());
     raw[12..44].copy_from_slice(&seed);
-    // 0..=8 is a solfeggio; 9 is the 432 Hz a genesis charter may name.
+    // The solfeggio this seed plays, 0..=8.
     let hz = tape_b::carrier_hz(&seed);
-    raw[44] = tape_b::SOLFEGGIO_HZ.iter().position(|&t| t == hz).unwrap_or(9) as u8;
+    raw[44] = tape_b::SOLFEGGIO_HZ.iter().position(|&t| t == hz).expect("a seed always plays one of the nine") as u8;
     let mut crc = u32::MAX;
     for &byte in &raw[..45] {
         crc ^= u32::from(byte);

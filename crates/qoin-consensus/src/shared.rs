@@ -19,7 +19,7 @@ pub const NO_TONE: u8 = 0xff;
 /// Rehearsal mints must carry a valid tone; other networks must carry none.
 pub fn check_tone(net: Hash, tone: u8) -> R<()> {
     let ok = if fair_network(net) { usize::from(tone) < SOLFEGGIO.len() } else { tone == NO_TONE };
-    if ok { Ok(()) } else { Err("pick one of the nine solfeggio tones") }
+    if ok { Ok(()) } else { Err("quaron block: it plays none of the nine solfeggio tones") }
 }
 
 /// The proof's lottery draw, if it meets the share target. Lower is better.
